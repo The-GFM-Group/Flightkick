@@ -1,6 +1,6 @@
 /* Airy service worker — network-first with cache fallback.
  * Fresh content whenever the server is reachable; fully offline after first visit. */
-const VERSION = "airy-v1.0.8";
+const VERSION = "airy-v1.0.9";
 const CORE = [
   "./",
   "index.html",

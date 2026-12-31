@@ -474,8 +474,6 @@
     const row = (label, value) => U.h("div", { class: "row" }, [U.h("div", { class: "grow label", text: label }), U.h("div", { class: "value", text: value })]);
     info.appendChild(row("Airline", DBA.airlineName(f.airline)));
     info.appendChild(row("Flight", Engine.flightTitle(f)));
-    info.appendChild(row("Schedule", trackerSchedule ? "FlightAware scheduled times" : "Simulated on-device"));
-    if (trackerSchedule && f.scheduleRelay) info.appendChild(row("Schedule relay", f.scheduleRelay));
     info.appendChild(row("Aircraft", p.equip + (p.reg ? ` · ${p.reg}` : "")));
     if (p.apO) info.appendChild(row(`${f.from} — ${p.apO.name}`, p.apO.city + ", " + p.apO.country));
     if (p.apD) info.appendChild(row(`${f.to} — ${p.apD.name}`, p.apD.city + ", " + p.apD.country));
