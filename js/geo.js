@@ -33,8 +33,12 @@
   };
 
   /* ---- wall-clock <-> instant in IANA time zones ---- */
-  // Wall-clock parts of an instant in a zone.
+  // Wall-clock parts of an instant in a zone. Accepts Date or epoch ms and
+  // throws a descriptive error on anything else — Intl's raw RangeError
+  // ("Invalid time value") used to bubble up through every schedule lookup.
   G.zonedParts = function (date, tz) {
+    const d = date instanceof Date ? date : new Date(typeof date === "number" ? date : NaN);
+    if (isNaN(d.getTime())) throw new TypeError("zonedParts: not a valid date (" + String(date).slice(0, 40) + ")");
     let fmt;
     try {
       fmt = new Intl.DateTimeFormat("en-US", {
@@ -43,7 +47,7 @@
       });
     } catch (e) { fmt = new Intl.DateTimeFormat("en-US", { hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
     const parts = {};
-    for (const p of fmt.formatToParts(date)) parts[p.type] = +p.value;
+    for (const p of fmt.formatToParts(d)) parts[p.type] = +p.value;
     return parts; // {year, month, day, hour, minute, second}
   };
 
@@ -79,8 +83,11 @@
   // the device's current date is irrelevant.
   G.dayDelta = function (instant, tz, fromInstant, fromTz) {
     if (!instant || !fromInstant) return "";
-    const date = G.dayKeyInZone(instant, tz);
-    const from = G.dayKeyInZone(fromInstant, fromTz || tz);
+    const asDate = (x) => { const d = x instanceof Date ? x : new Date(typeof x === "number" ? x : NaN); return isNaN(d.getTime()) ? null : d; };
+    const a = asDate(instant), b = asDate(fromInstant);
+    if (!a || !b) return "";
+    const date = G.dayKeyInZone(a, tz);
+    const from = G.dayKeyInZone(b, fromTz || tz);
     const days = Math.round((Date.parse(date + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86400000);
     return days > 0 ? "*" : "";
   };

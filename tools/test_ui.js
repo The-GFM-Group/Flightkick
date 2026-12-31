@@ -35,18 +35,39 @@ const file = path.join(__dirname, "..", "index.html");
   const nav = async (h) => { w.location.hash = h; w.dispatchEvent(new w.Event("hashchange")); await new Promise((r) => setTimeout(r, 120)); };
 
   await step("boot + today renders", async () => { if (!d.querySelector("#view").textContent.trim()) throw new Error("empty view"); });
-  await step("first-run seeds labeled demo + start-journal button", async () => {
-    for (let i = 0; i < 30 && !d.getElementById("view").textContent.includes("fictional example"); i++) await new Promise((r) => setTimeout(r, 100));
-    const btn = [...d.querySelectorAll("#view button")].find((b) => b.textContent.includes("Start my flight journal"));
-    if (!btn) throw new Error("no start-journal button");
-    await click(btn);
-    if (!d.getElementById("view").textContent.includes("No flights yet")) throw new Error("demo not cleared");
+  await step("first run is empty — no fictional flights ever seeded", async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    const t = d.getElementById("view").textContent;
+    if (!t.includes("No flights yet")) throw new Error("first run should be empty: " + t.slice(0, 80));
+    if (/fictional|Start my flight journal|Load fictional/i.test(t)) throw new Error("demo seed found");
+    if (w.Store.trips().length) throw new Error("trips seeded on first run");
+    if (w.Store.demoTrips && w.Store.demoTrips().length) throw new Error("demo trips present");
   });
 
   await step("close sheet", async () => { const root = d.getElementById("sheet-root"); root.classList.remove("sheet-open"); root.innerHTML = ""; });
   await step("+ button opens add sheet", async () => { await click(d.getElementById("btn-add")); if (!d.querySelector(".sheet")) throw new Error("no sheet"); });
 
-  await step("mock dated tracker options for the new Add Flight flow", async () => {
+  await step("airport search & pick both ends — failed lookup stays honest (no simulated escape hatch)", async () => {
+    w.Schedule.route = async () => ({ ok: false, error: "Dated schedules need python server.py running alongside the app." });
+    const inputs = d.querySelectorAll(".sheet input[type=search]");
+    if (inputs.length < 2) throw new Error("search fields: " + inputs.length);
+    const pickFirst = async (input, q) => {
+      input.value = q; input.dispatchEvent(new w.Event("input", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      const list = input.closest(".field").querySelector(".ac-list:not([hidden])");
+      if (!list || !list.querySelector(".ac-item")) throw new Error("no results for " + q);
+      await click(list.querySelector(".ac-item"));
+    };
+    await pickFirst(inputs[0], "london heathrow");
+    const inputs2 = d.querySelectorAll(".sheet input[type=search]");
+    await pickFirst(inputs2[1], "new york");
+    await new Promise((r) => setTimeout(r, 200));
+    const sheet = d.querySelector(".sheet");
+    if (!sheet.textContent.includes("python server.py")) throw new Error("honest error not shown: " + sheet.textContent.slice(0, 120));
+    if (/simulated/i.test(sheet.textContent)) throw new Error("simulated option offered after failure");
+  });
+
+  await step("real tracker options appear once the lookup works", async () => {
     w.Schedule.route = async (from, to, date) => {
       const dep = Date.parse(date + "T12:00:00Z");
       const arr = dep + 120 * 60000;
@@ -60,33 +81,21 @@ const file = path.join(__dirname, "..", "index.html");
         }],
       };
     };
-  });
-
-  await step("airport search & pick both ends", async () => {
-    const inputs = d.querySelectorAll(".sheet input[type=search]");
-    if (inputs.length < 2) throw new Error("search fields: " + inputs.length);
-    const pickFirst = async (input, q) => {
-      input.value = q; input.dispatchEvent(new w.Event("input", { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 60));
-      const list = input.closest(".field").querySelector(".ac-list:not([hidden])");
-      if (!list || !list.querySelector(".ac-item")) throw new Error("no results for " + q);
-      await click(list.querySelector(".ac-item"));
-    };
-    await pickFirst(inputs[0], "london heathrow");
-    const inputs2 = d.querySelectorAll(".sheet input[type=search]");
-    await pickFirst(inputs2[1], "new york");
-  });
-
-  await step("save flight -> detail", async () => {
     const dateIn = d.querySelector(".sheet input[type=date]");
     if (dateIn) {
       const tmrw = new Date(w.Date.now() + 864e5);
       dateIn.value = `${tmrw.getFullYear()}-${String(tmrw.getMonth() + 1).padStart(2, "0")}-${String(tmrw.getDate()).padStart(2, "0")}`;
       dateIn.dispatchEvent(new w.Event("change", { bubbles: true }));
     }
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, 250));
+    const src = d.querySelector(".sheet .schedule-source");
+    if (!src || !src.classList.contains("real")) throw new Error("no real source card");
+    if (!d.querySelector(".schedule-option")) throw new Error("no dated schedule option");
+  });
+
+  await step("save flight -> detail", async () => {
     const option = d.querySelector(".schedule-option");
-    if (!option) throw new Error("no dated schedule option: " + (d.querySelector(".sheet") || {}).textContent);
+    if (!option) throw new Error("option vanished");
     await click(option);
     const save = [...d.querySelectorAll(".sheet button")].find((b) => b.textContent.includes("Add to My Trips"));
     if (!save || save.disabled) throw new Error("no enabled save button");
@@ -201,20 +210,27 @@ const file = path.join(__dirname, "..", "index.html");
     d.getElementById("sheet-root").innerHTML = "";
   });
 
-  await step("live view renders with honest badges", async () => {
+  await step("/live is gone — old bookmarks land on Today", async () => {
     await nav("#/live");
+    if (w.currentRoute === "/live") throw new Error("live route still handled");
     const t = d.getElementById("view").textContent;
-    if (!t.trim()) throw new Error("empty live view");
-    if (!/watch right now|Live data is off|live fix|Locating|broadcasting|unreachable|retrying/i.test(t)) throw new Error("no honest live content: " + t.slice(0, 80));
-    const badges = [...d.querySelectorAll(".live-badge")];
-    for (const b of badges) if (!b.classList.contains("on") && !b.classList.contains("off")) throw new Error("badge without state");
-    for (const b of badges) if (b.classList.contains("off") && /live fix/i.test(b.textContent)) throw new Error("simulated badge claims a live fix");
+    if (!t.trim()) throw new Error("empty view after /live");
   });
 
-  await step("tabbar has six tabs incl. Live", async () => {
+  await step("no simulated or fictional flights anywhere in the app", async () => {
+    const bad = /fictional|simulated example|show simulated|Load fictional|fake flights/i;
+    for (const route of ["#/today", "#/trips", "#/alerts", "#/settings", "#/passport"]) {
+      await nav(route);
+      const t = d.getElementById("view").textContent;
+      if (bad.test(t)) throw new Error("fake-flight language on " + route + ": " + (t.match(bad) || [""])[0]);
+    }
+  });
+
+  await step("tabbar has five tabs, no Live", async () => {
     const tabs = [...d.querySelectorAll("#tabbar .tab")];
-    if (tabs.length !== 6) throw new Error("tabs: " + tabs.length);
-    if (!tabs.some((x) => x.dataset.route === "/live")) throw new Error("no Live tab");
+    if (tabs.length !== 5) throw new Error("tabs: " + tabs.length);
+    if (tabs.some((x) => x.dataset.route === "/live")) throw new Error("Live tab still present");
+    for (const r of ["/today", "/trips", "/alerts", "/settings"]) if (!tabs.some((x) => x.dataset.route === r)) throw new Error("missing tab " + r);
   });
 
   console.log(errors.length ? "\nERRORS:\n" + errors.join("\n") : "\nUI SMOKE: ALL PASS");

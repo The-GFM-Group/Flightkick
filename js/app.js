@@ -153,20 +153,30 @@
     const n = now();
     const trips = Store.trips().map((f) => ({ f, st: Engine.stateAt(f, n), p: Engine.plan(f) }));
 
-    // active flight = boarding/enroute/landed, else next departure within 24h
-    const live = trips.filter((x) => ["gate-open", "boarding", "enroute", "landed-taxi"].includes(x.st.phase));
-    const upcoming = trips.filter((x) => x.st.phase === "checkin" || (x.st.phase === "scheduled" && x.p.depSched - n < 26 * U.HOUR && x.p.arrSched > n.getTime()));
-    let hero = live[0] || upcoming[0];
-
     if (!trips.length) { v.appendChild(emptyState("✈️", "No flights yet", "Add your first flight and Airy will track gates, boarding, delays and landings — entirely on this device.")); return; }
-    if (Store.demoTrips().length) v.appendChild(demoBanner());
+
+    // Priority: every real flight actually flying right now, including a
+    // red-eye that departed yesterday. The schedule decides "in the air";
+    // a real adsb.lol fix adds the true position on top.
+    const airborne = trips.filter((x) => ["enroute", "landed-taxi"].includes(x.st.phase));
+    const atGate = trips.filter((x) => ["gate-open", "boarding"].includes(x.st.phase));
+    const upcoming = trips.filter((x) => x.st.phase === "checkin" || (x.st.phase === "scheduled" && x.p.depSched - n < 26 * U.HOUR && x.p.arrSched > n.getTime()));
+    const hero = atGate[0] || upcoming[0];
+    const listed = new Set(airborne.map((x) => x.f.id));
+    if (hero) listed.add(hero.f.id);
+
+    if (airborne.length) {
+      v.appendChild(U.h("div", { class: "section-title", text: "In the air now" }));
+      airborne.forEach((x) => { try { Live.refresh(x.f).catch(() => {}); } catch (e) {} });
+      airborne.forEach((x) => v.appendChild(airCard(x.f, x.st)));
+    }
     if (hero) v.appendChild(heroCard(hero.f, hero.st));
 
     // upcoming grouped by day (from today onward), skipping hero
     const byDay = new Map();
     for (const x of trips) {
-      if (x.p.arrSched.getTime() < n.getTime() - 2 * U.HOUR && !["enroute", "landed-taxi"].includes(x.st.phase)) continue; // past
-      if (hero && x.f.id === hero.f.id) continue;
+      if (listed.has(x.f.id)) continue; // already shown in "In the air now" or as the hero
+      if (x.p.arrSched.getTime() < n.getTime() - 2 * U.HOUR) continue; // past
       const k = Geo.dayKeyInZone(x.p.depSched, x.p.tzO);
       if (!byDay.has(k)) byDay.set(k, []);
       byDay.get(k).push(x.f);
@@ -200,7 +210,7 @@
     const p = st.plan;
     const card = U.h("div", { class: "hero-card" });
     startWatch(f);
-    const live = Live.enrich(f, Engine.livePosition(f, now()));
+    const live = Live.enrich(f, null); // REAL adsb.lol fix only — never an invented position
     const map = MapView.build({ fromAp: p.apO, apD: null, toAp: p.apD, progress: st.progress, live, height: 178 });
     card.appendChild(map);
 
@@ -235,21 +245,66 @@
     return card;
   }
 
-  function emptyState(emoji, title, p) {
-    return U.h("div", { class: "empty" }, [U.h("div", { class: "big", text: emoji }), U.h("h3", { text: title }), U.h("p", { text: p })]);
+  /* ---------- "In the air now" (Today's priority section) ----------
+   * The real schedule always decides who is in the air; the map plane and the
+   * alt/speed/ETA stats only ever come from a REAL adsb.lol fix. Large parts
+   * of the world never broadcast ADS-B — those flights are still listed by
+   * their schedule, never with a made-up position. */
+  function airCard(f, st) {
+    const p = st.plan;
+    const fix = Live.fix(f);
+    const card = U.h("div", { class: "card live-card" });
+    card.appendChild(U.h("div", { class: "live-top" }, [
+      U.h("div", { class: "grow" }, [
+        U.h("div", { class: "label", text: Engine.flightTitle(f) }),
+        U.h("div", { class: "caption", text: `${DBA.airlineName(f.airline)} · ${p.equip}` }),
+      ]),
+      U.h("div", { class: "row", style: { flex: "none", alignItems: "center", gap: "6px" } }, [
+        statusChip(st),
+        fix ? U.h("span", { class: "live-badge on", text: "live fix · adsb.lol" }) : null,
+      ]),
+    ]));
+    card.appendChild(U.h("div", { class: "live-times" }, [
+      U.h("span", {}, [U.h("b", { text: timeIn(p.depSched, p.tzO) }), U.h("small", { text: "Departed · " + (p.apO ? p.apO.city : f.from) })]),
+      U.h("i", { text: p.cancelled ? "✕" : "→" }),
+      U.h("span", {}, [U.h("b", { text: timeIn(p.arrSched, p.tzD) }), U.h("small", { text: "Arrives · " + (p.apD ? p.apD.city : f.to) })]),
+    ]));
+    if (fix) {
+      card.appendChild(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live: fix, height: 168 }));
+      card.appendChild(MapView.statsStrip({ altFt: fix.altFt, spdKt: fix.spdKt, etaMs: liveEta(fix, p) }));
+      const line = U.h("div", { class: "muted small", style: { margin: "6px 2px 0" } });
+      if (!p.cancelled && Number.isFinite(liveEta(fix, p)) && liveEta(fix, p) > 0) line.appendChild(U.h("b", { text: `ETA ${timeIn(new Date(Date.now() + liveEta(fix, p)), p.tzD)} ${f.to} at current ground speed · ` }));
+      line.appendChild(document.createTextNode(`${Math.round(fix.altFt).toLocaleString()} ft · ${Math.round(fix.spdKt).toLocaleString()} kt · heading ${Math.round(fix.hdg)}°`));
+      card.appendChild(line);
+    } else {
+      card.appendChild(U.h("div", { class: "conn-card", style: { margin: "8px 0 0" }, text: "📡 Flying its scheduled plan — no real position available. Much of the world never broadcasts ADS-B, so Airy lists the schedule and never draws a fake plane." }));
+      const btn = U.h("button", { class: "btn small", style: { marginTop: "8px" }, text: "Try live fix again", type: "button" });
+      btn.addEventListener("click", () => {
+        btn.disabled = true; btn.textContent = "Checking…";
+        Live.refresh(f).then(() => {
+          if (Live.fix(f)) render();
+          else { btn.disabled = false; btn.textContent = "Try live fix again"; }
+        }).catch(() => { btn.disabled = false; btn.textContent = "Try live fix again"; });
+      });
+      card.appendChild(btn);
+    }
+    card.addEventListener("click", () => App.go("/trip/" + f.id));
+    return card;
   }
 
-  function demoBanner() {
-    const b = U.h("div", { class: "conn-card warn", style: { alignItems: "flex-start", flexDirection: "column", gap: "9px" } }, [
-      U.h("div", { style: { display: "flex", gap: "9px", width: "100%" } }, [
-        U.h("span", { text: "🎭" }),
-        U.h("span", { text: "These are fictional example flights so you can explore Airy. Nothing here is real." }),
-      ]),
-    ]);
-    const btn = U.h("button", { class: "btn small primary", style: { alignSelf: "stretch" }, text: "Start my flight journal" });
-    btn.addEventListener("click", () => { Store.clearDemoTrips(); toast("Clean slate — add your first real flight ✍️"); render(); });
-    b.appendChild(btn);
-    return b;
+  // Arrival estimate from the REAL position at the current ground speed.
+  // NaN when any input is missing — the UI then shows no ETA at all.
+  function liveEta(fix, p) {
+    if (!fix || !(fix.spdKt > 60) || !p.apO || !p.apD) return NaN;
+    const dA = Geo.haversineKm(p.apO.lat, p.apO.lon, fix.lat, fix.lon);
+    const span = dA + Geo.haversineKm(fix.lat, fix.lon, p.apD.lat, p.apD.lon);
+    if (!(span > 0)) return NaN;
+    const remaining = p.distKm * Math.max(0, Math.min(1, 1 - dA / span));
+    return (remaining / (fix.spdKt * 1.852)) * 36e5;
+  }
+
+  function emptyState(emoji, title, p) {
+    return U.h("div", { class: "empty" }, [U.h("div", { class: "big", text: emoji }), U.h("h3", { text: title }), U.h("p", { text: p })]);
   }
 
   function navCard(emoji, title, sub, fn) {
@@ -324,8 +379,7 @@
     // hero route
     const hero = U.h("div", { class: "card" });
     startWatch(f);
-    const simPos = Engine.livePosition(f, now());
-    const live = Live.enrich(f, simPos);
+    const live = Live.enrich(f, null); // REAL adsb.lol fix only — never an invented position
     if (!p.cancelled) hero.appendChild(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live, height: 205 }));
 
     const routeRow = U.h("div", { class: "dh-route" }, [
@@ -350,7 +404,7 @@
       hero.appendChild(MapView.statsStrip(live));
       const prog = live.progress != null ? live.progress : st.progress;
       hero.appendChild(U.h("div", { class: "progress-track" }, [U.h("div", { class: "progress-fill", style: { width: Math.round((prog || 0) * 100) + "%" } })]));
-      if (live.real && !simPos) {
+      if (live.real && !["enroute", "landed-taxi"].includes(st.phase)) {
         hero.appendChild(U.h("div", { class: "conn-card", style: { margin: "2px 12px 6px" }, text: `📡 The aircraft flying this flight is airborne right now at ${live.altFt.toLocaleString()} ft — Airy's on-device schedule may differ from reality.` }));
       }
       if (live.real) {
@@ -426,7 +480,7 @@
     }
 
     // timeline
-    v.appendChild(U.h("div", { class: "section-title", text: p.cancelled ? "Flight cancelled" : trackerSchedule ? "Timeline — tracker schedule + simulated operations" : "Timeline — simulated schedule" }));
+    v.appendChild(U.h("div", { class: "section-title", text: p.cancelled ? "Flight cancelled" : trackerSchedule ? "Timeline — tracker schedule + simulated operations" : "Timeline — estimated times (no dated tracker schedule)" }));
     v.appendChild(U.h("div", { class: "muted small", style: { margin: "-4px 6px 8px" }, text: trackerSchedule
       ? "Departure/arrival schedule times come from FlightAware. Gates, desks, registration, taxi/phase details and other operational fields are generated on-device. 📡 live positions and 🛰 routes are real when available."
       : "Schedule, gates, desks & delays are generated on-device. Only 📡 live positions and 🛰 routes are real data." }));
@@ -656,9 +710,8 @@
     const dCard = U.h("div", { class: "list" });
     dCard.appendChild(navCard("⬆️", "Export trips…", "JSON · CSV · Calendar (.ics) · itinerary text", () => openExportSheet()));
     dCard.appendChild(navCard("⬇️", "Import from CSV or JSON…", "With preview & duplicate detection", () => openImportSheet()));
-    const demoRow = rowBtn("Load fictional sample trips", () => { const n2 = Store.loadDemo(); toast(`Added ${n2} example flights (clearly labeled)`); render(); });
     const resetRow = rowBtn("Delete all data…", () => { if (confirm("This removes ALL trips and alerts on this device. Continue?")) { Store.resetAll(); location.hash = "#/today"; applyTheme(); render(); } }, true);
-    [demoRow, resetRow].forEach((r) => dCard.appendChild(r));
+    dCard.appendChild(resetRow);
     v.appendChild(dCard);
 
     // about
@@ -787,7 +840,7 @@
       dateInput.addEventListener("change", () => {
         state.date = dateInput.value;
         state.selected = null;
-        if (!state.date) { state.request++; setView({ status: "error", message: "Choose a valid date first.", canSimulate: false }); renderSave(); return; }
+        if (!state.date) { state.request++; setView({ status: "error", message: "Choose a valid date first." }); renderSave(); return; }
         loadCurrent();
       });
       body.appendChild(U.h("div", { class: "field" }, [U.h("div", { class: "frow" }, [U.h("label", { text: "Date" }), dateInput])]));
@@ -824,27 +877,18 @@
           U.h("span", { class: "schedule-flight", text: `${Engine.flightTitle(f)} · ${DBA.airlineName(f.airline)}` }),
           U.h("span", { class: "schedule-times", text: `${dep} → ${arr}` }),
         ]));
-        button.appendChild(U.h("div", { class: "schedule-option-meta", text: `${f.from} → ${f.to} · ${U.fmtDur(f.blockMin)}${f.equip ? " · " + f.equip : ""}${f.simulated ? " · SIMULATED" : ""}` }));
+        button.appendChild(U.h("div", { class: "schedule-option-meta", text: `${f.from} → ${f.to} · ${U.fmtDur(f.blockMin)}${f.equip ? " · " + f.equip : ""}` }));
         if (on) button.appendChild(U.h("div", { class: "schedule-selected", text: "✓ Selected" }));
         button.addEventListener("click", () => { state.selected = f; U.vibrate(6); renderOptions(); renderSave(); });
         return button;
       }
 
       function sourceCard(view) {
-        const real = view.status === "real";
-        const card = U.h("div", { class: "schedule-source " + (real ? "real" : "simulated") });
-        card.appendChild(U.h("div", { class: "schedule-source-title", text: real ? "FlightAware scheduled flights" : "Simulated schedule" }));
-        card.appendChild(U.h("div", { class: "schedule-source-sub", text: real
-          ? `Operating flights for the selected date · via ${view.relay || "Wondel (unofficial relay)"}`
-          : "Live schedule unavailable — examples only, not actual flights for this date." }));
-        if (real && view.routeUrl) card.appendChild(U.h("a", { href: view.routeUrl, target: "_blank", rel: "noopener noreferrer", text: "View source ↗", style: { color: "var(--accent)", fontSize: "12px", marginTop: "5px", display: "inline-block" } }));
+        const card = U.h("div", { class: "schedule-source real" });
+        card.appendChild(U.h("div", { class: "schedule-source-title", text: "FlightAware scheduled flights" }));
+        card.appendChild(U.h("div", { class: "schedule-source-sub", text: `Operating flights for the selected date · via ${view.relay || "Wondel (unofficial relay)"}` }));
+        if (view.routeUrl) card.appendChild(U.h("a", { href: view.routeUrl, target: "_blank", rel: "noopener noreferrer", text: "View source ↗", style: { color: "var(--accent)", fontSize: "12px", marginTop: "5px", display: "inline-block" } }));
         return card;
-      }
-
-      function simulatedButton() {
-        const b = U.h("button", { class: "btn small", text: "Show simulated examples", type: "button" });
-        b.addEventListener("click", () => showSimulated());
-        return b;
       }
 
       function renderOptions() {
@@ -860,12 +904,10 @@
         }
         if (v.status === "error") {
           optionsHost.appendChild(U.h("div", { class: "conn-card warn", text: v.message || "Schedule unavailable." }));
-          if (v.canSimulate) optionsHost.appendChild(simulatedButton());
           return;
         }
         if (v.status === "empty") {
           optionsHost.appendChild(U.h("div", { class: "conn-card", text: v.message || "No operating flights found for this date." }));
-          if (v.canSimulate) optionsHost.appendChild(simulatedButton());
           return;
         }
         optionsHost.appendChild(sourceCard(v));
@@ -873,16 +915,6 @@
         const list = U.h("div", { class: "schedule-list" });
         v.options.forEach((f) => list.appendChild(optionButton(f)));
         optionsHost.appendChild(list);
-      }
-
-      function showSimulated(reason) {
-        state.request++;
-        const options = state.mode === "route" ? Schedule.simulatedRoute(state.from, state.to, state.date) : Schedule.simulatedFlight(state.ident, state.date);
-        if (!options.length) {
-          setView({ status: "error", message: reason || "No simulated example is available for this route or flight number.", canSimulate: false });
-          return;
-        }
-        setView({ status: "simulated", options, message: reason || "Showing offline examples. They are not dated tracker results." });
       }
 
       function loadCurrent() {
@@ -894,33 +926,33 @@
           setView({ status: "loading", message: `Finding operating flights from ${state.from} to ${state.to} on ${state.date}…` });
           Schedule.route(state.from, state.to, state.date).then((result) => {
             if (token !== state.request) return;
-            if (!result.ok) { showSimulated(result.error); return; }
+            if (!result.ok) { setView({ status: "error", message: result.error }); return; }
             setView(result.flights.length ? {
               status: "real", options: result.flights, source: result.source,
               relay: result.relay, fetchedAt: result.fetchedAt,
               routeUrl: result.routeUrl,
             } : {
-              status: "empty", canSimulate: true,
-              message: `FlightAware has no operating flights for ${state.from} → ${state.to} on ${state.date}.`,
+              status: "empty",
+              message: `FlightAware has no operating flights for ${state.from} → ${state.to} on ${state.date}. Try another date — Airy only ever shows real scheduled flights.`,
             });
           });
         } else {
           if (!state.ident) { idle("Enter a full flight number, such as BA207 or UA1149."); return; }
           if (!Schedule.parseIdent(state.ident)) {
-            setView({ status: "error", message: "Enter the airline code and number together, such as BA207.", canSimulate: false });
+            setView({ status: "error", message: "Enter the airline code and number together, such as BA207." });
             return;
           }
           setView({ status: "loading", message: `Finding ${state.ident} on ${state.date}…` });
           Schedule.flight(state.ident, state.date).then((result) => {
             if (token !== state.request) return;
-            if (!result.ok) { showSimulated(result.error); return; }
+            if (!result.ok) { setView({ status: "error", message: result.error }); return; }
             setView(result.flights.length ? {
               status: "real", options: result.flights, source: result.source,
               relay: result.relay, fetchedAt: result.fetchedAt,
               routeUrl: result.routeUrl,
             } : {
-              status: "empty", canSimulate: true,
-              message: `No ${state.ident} operation was found for ${state.date}. Try another date.`,
+              status: "empty",
+              message: `No ${state.ident} operation was found for ${state.date}. Try another date — Airy only ever shows real scheduled flights.`,
             });
           });
         }
@@ -1012,7 +1044,7 @@
       })();
 
       body.appendChild(numF); body.appendChild(routeF); body.appendChild(schedF); body.appendChild(csF); body.appendChild(bookF); body.appendChild(notesF); body.appendChild(travF);
-      body.appendChild(U.h("div", { class: "muted small", style: { margin: "-4px 4px 10px" }, text: "Changing the flight number, route or date clears the old tracker schedule and uses simulated times until you choose a new dated flight. Gates, aircraft and delays are simulated. Booking refs & notes stay on this device and are excluded from shared snapshots." }));
+      body.appendChild(U.h("div", { class: "muted small", style: { margin: "-4px 4px 10px" }, text: "Changing the flight number, route or date clears the old tracker schedule and shows clearly-labelled estimated times until you choose a new dated flight. Gates, aircraft and delays are simulated. Booking refs & notes stay on this device and are excluded from shared snapshots." }));
 
       function mkInput(val, key) {
         const i2 = U.h("input", { type: "text", value: val || "", autocapitalize: "characters" });
@@ -1282,112 +1314,14 @@
       const list = U.h("div", { class: "list" });
       list.appendChild(srcRow("📡", "Live aircraft positions, altitude, speed, registration", '<a href="https://www.adsb.lol" target="_blank" rel="noopener">adsb.lol</a> — community ADS-B receiver network', "Free for non-commercial use with attribution · fetched only for flights you view, via local proxy", true));
       list.appendChild(srcRow("🛰", "Real flight routes (origin → destination of the actual aircraft)", '<a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a> — open aviation data API', "Free keyless API · attribution as shown", true));
-      list.appendChild(srcRow("🗓️", "Dated operating schedules", '<a href="https://www.flightaware.com" target="_blank" rel="noopener">FlightAware</a> via Wondel (unofficial MCP relay)', "Personal/testing/research/demo use only under the relay terms · not an official keyless API · simulated fallback when unavailable", true));
+      list.appendChild(srcRow("🗓️", "Dated operating schedules", '<a href="https://www.flightaware.com" target="_blank" rel="noopener">FlightAware</a> via Wondel (unofficial MCP relay)', "Personal/testing/research/demo use only under the relay terms · not an official keyless API · when the relay is unreachable nothing is listed — never invented flights", true));
       list.appendChild(srcRow("🗺️", "Airport & airline reference (6,072 airports, 983 carriers)", '<a href="https://openflights.org" target="_blank" rel="noopener">OpenFlights</a> open dataset', "ODC-By 1.0 — free to use with attribution", true));
       list.appendChild(srcRow("🌍", "World map geometry (offline SVG)", '<a href="https://github.com/johan/world.geo.json" target="_blank" rel="noopener">Natural Earth via world.geo.json</a>', "Public domain", true));
       list.appendChild(srcRow("🛂", "Gates, terminals, check-in desks, carousels, delays, boarding times", "Generated on-device by Airy's deterministic ops simulator", "No free gate/delay feed exists without a paid API key — these are clearly-labeled simulations, not real airport data", false));
+      list.appendChild(srcRow("🚫", "Example, demo or fictional flights", "Removed by design", "Airy only ever lists flights you added from a real dated schedule — no samples, no invented positions, no fake aircraft in the sky", true));
       body.appendChild(list);
       body.appendChild(U.h("div", { class: "muted small", style: { margin: "6px 4px" }, text: "Privacy: with Live data off (Settings), Airy makes zero network calls. With it on, only the callsigns of flights you are currently viewing are fetched — never your identity or trip list." }));
     });
-  }
-
-  /* ================= LIVE ================= */
-  // A dedicated view of flights happening now. Green badges are REAL adsb.lol
-  // broadcasts; when there is no signal the card says so — Airy never dresses a
-  // simulation up as live data. Polls one shared batch every 20 s while visible.
-  let liveTimer = null;
-  function stopLivePoller() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
-
-  function liveFlights(t) {
-    const out = [];
-    for (const f of Store.trips()) {
-      try {
-        const p = Engine.plan(f);
-        const depMs = p.depSched.getTime(), arrMs = p.arrSched.getTime();
-        const happening = t > depMs - 3 * 36e5 && t < arrMs + 2 * 36e5;
-        if (happening || Live.isWatchPhase(f, t)) out.push({ f, p });
-      } catch (e) { /* skip bad rows */ }
-    }
-    out.sort((x, y) => x.p.depSched - y.p.depSched);
-    return out.slice(0, 12);
-  }
-
-  // Arrival estimate from the REAL position at the current ground speed.
-  // NaN when any input is missing — the UI then says "ETA unavailable".
-  function liveEta(fix, p) {
-    if (!fix || !(fix.spdKt > 60)) return NaN;
-    const dA = Geo.haversineKm(p.apO.lat, p.apO.lon, fix.lat, fix.lon);
-    const span = dA + Geo.haversineKm(fix.lat, fix.lon, p.apD.lat, p.apD.lon);
-    if (!(span > 0)) return NaN;
-    const remaining = p.distKm * Math.max(0, Math.min(1, 1 - dA / span));
-    return (remaining / (fix.spdKt * 1.852)) * 36e5;
-  }
-
-  function liveCard(entry) {
-    const f = entry.f, p = entry.p;
-    const fix = Live.fix(f);
-    const card = U.h("div", { class: "card live-card" });
-    card.addEventListener("click", () => App.go("/trip/" + f.id));
-    card.appendChild(U.h("div", { class: "live-top" }, [
-      U.h("div", { class: "grow" }, [
-        U.h("div", { class: "label", text: Engine.flightTitle(f) }),
-        U.h("div", { class: "caption", text: `${f.from} ${timeIn(p.depSched, p.tzO)} → ${f.to} ${timeIn(p.arrSched, p.tzD)} · ${p.simulated ? "times simulated" : "times from tracker"}` }),
-      ]),
-      U.h("span", { class: "live-badge " + (fix ? "on" : "off"), text: fix ? "live fix · adsb.lol" : "simulated schedule" }),
-    ]));
-    if (fix) {
-      const dA = Geo.haversineKm(p.apO.lat, p.apO.lon, fix.lat, fix.lon);
-      const span = dA + Geo.haversineKm(fix.lat, fix.lon, p.apD.lat, p.apD.lon);
-      const prog = span > 0 ? Math.max(0, Math.min(1, dA / span)) : 0;
-      card.appendChild(U.h("div", { class: "live-prog" }, [U.h("i", { style: { width: Math.round(prog * 100) + "%" } })]));
-      card.appendChild(MV.statsStrip({ altFt: fix.altFt, spdKt: fix.spdKt, etaMs: liveEta(fix, p) }));
-      card.appendChild(U.h("div", { class: "caption", style: { marginTop: "8px" }, text: `${fix.lat.toFixed(2)}, ${fix.lon.toFixed(2)} · hdg ${Math.round(fix.hdg)}° · ${Math.max(1, Math.round(fix.ageMs / 1000))}s ago${fix.reg ? " · " + fix.reg : ""}` }));
-      card.appendChild(MV.build({ fromAp: p.apO, toAp: p.apD, live: { lat: fix.lat, lon: fix.lon, hdg: fix.hdg, real: true }, height: 150 }));
-    } else {
-      const st = Live.status(f);
-      const msg = st.state === "unavailable" ? "Live proxy unreachable — run python server.py to enable real positions."
-        : st.state === "not-airborne" ? `No aircraft is broadcasting as ${st.tried || "this flight"} — ETA unavailable.`
-        : st.state === "retry" ? "Signal check failed — retrying on the next refresh."
-        : "Locating aircraft…";
-      card.appendChild(U.h("div", { class: "muted small", style: { marginTop: "8px" }, text: msg }));
-    }
-    return card;
-  }
-
-  function renderLive() {
-    setHeader("Live", "Real aircraft positions · refreshes every 20 s");
-    const v = fresh();
-    stopLivePoller();
-    if (!Store.settings.livePositions) {
-      v.appendChild(emptyState("📡", "Live data is off", "Turn on Settings → Live aircraft positions to watch real ADS-B fixes. Positions come from adsb.lol through the local server. Without a fix Airy never invents one."));
-      const btn = U.h("button", { class: "btn primary block", text: "Open Settings", style: { marginTop: "10px" } });
-      btn.addEventListener("click", () => App.go("/settings"));
-      v.appendChild(btn);
-      return;
-    }
-    const entries = liveFlights(now());
-    const host = U.h("div");
-    v.appendChild(host);
-
-    function paint() {
-      host.innerHTML = "";
-      if (!entries.length) {
-        host.appendChild(emptyState("🛫", "Nothing to watch right now", "Live covers flights departing today or already in the air. Add a flight for today and it appears here."));
-        return;
-      }
-      const withFix = entries.filter((e) => Live.fix(e.f)).length;
-      host.appendChild(U.h("div", { class: "muted small", style: { margin: "0 4px 8px" }, text: `${withFix} of ${entries.length} flights showing a live fix` }));
-      entries.forEach((e) => host.appendChild(liveCard(e)));
-      host.appendChild(U.h("div", { class: "muted small", style: { margin: "12px 4px" }, text: "Green = a real position broadcast picked up via adsb.lol. Amber = no signal, so nothing position-like is shown: Airy never simulates a live fix or pretends a delay is real. Gates, aircraft and timelines stay clearly-labeled simulations." }));
-    }
-
-    paint();
-    const refresh = () => Live.refreshFixes(entries.map((e) => e.f)).then(() => { if (currentRoute === "/live") paint(); }).catch(() => {});
-    refresh();
-    liveTimer = setInterval(() => {
-      if (currentRoute !== "/live") { stopLivePoller(); return; }
-      refresh();
-    }, 20e3);
   }
 
   /* ================= router ================= */
@@ -1411,7 +1345,6 @@
   function render() {
     const route = parseRoute();
     if (activeWatch && !(route === "/today" || route.startsWith("/trip/"))) { activeWatch(); activeWatch = null; }
-    if (liveTimer && route !== "/live") stopLivePoller();
     currentRoute = route;
     if (route === "/today" || route === "/trips") lastListRoute = route;
     lastRenderAt = Date.now();
@@ -1420,7 +1353,6 @@
     try {
       if (route === "/today") renderToday();
       else if (route === "/trips") renderTrips();
-      else if (route === "/live") renderLive();
       else if (route === "/alerts") renderAlerts();
       else if (route === "/settings") renderSettings();
       else if (route === "/passport") renderPassport();
@@ -1500,14 +1432,39 @@
     // background live sweep: any of today's flights actually airborne lights up
     setInterval(() => { if (!document.hidden && window.Live) Live.pollToday(); }, 25e3);
     setTimeout(() => { try { Live.watchToday(); } catch (e) {} }, 1800);
+    setTimeout(resolvePlaceholderSchedules, 2500);
 
-    // first run: seed clearly-labeled fictional examples (banner offers a clean start)
-    if (!Store.settings.onboarded && !Store.trips().length) {
-      Store.setSetting("onboarded", true);
-      Store.loadDemo();
-      render();
-    }
+    // First run starts empty — Airy never seeds fictional flights. Older
+    // versions left "demo" samples behind; purge them once, silently.
+    Store.setSetting("onboarded", true);
+    try {
+      if (Store.demoTrips().length) { Store.clearDemoTrips(); render(); }
+    } catch (e) { /* purge is best-effort */ }
   };
+
+  // Flights saved while the schedule lookup was broken still carry placeholder
+  // times. Give each one a single honest retry against the real dated schedule;
+  // only an unambiguous match (same route, exactly one result) is applied.
+  function resolvePlaceholderSchedules() {
+    if (!window.Schedule) return;
+    for (const f of Store.trips()) {
+      if (f.simulated !== true) continue;
+      const ident = String(f.airline || "") + String(f.num || "");
+      if (!Schedule.parseIdent(ident)) continue;
+      Schedule.flight(ident, f.date).then((res) => {
+        if (!res.ok || res.flights.length !== 1) return;
+        const opt = res.flights[0];
+        if (opt.from !== f.from || opt.to !== f.to) return;
+        const patch = Store.cleanScheduleMetadata(Object.assign({}, f, opt, {
+          scheduleRelay: res.relay || "", scheduleFetchedAt: res.fetchedAt || new Date().toISOString(),
+        }));
+        if (patch.scheduleSource !== "flightaware") return;
+        patch.blockMin = opt.blockMin || f.blockMin;
+        Store.updateTrip(f.id, patch);
+        render();
+      }).catch(() => { /* stays honest with its labeled placeholder */ });
+    }
+  }
 
   document.addEventListener("DOMContentLoaded", App.start);
 })();

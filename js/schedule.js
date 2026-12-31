@@ -2,10 +2,9 @@
  *
  * The local server proxies FlightAware schedule data through the public Wondel
  * MCP relay (GET api/schedule/route and api/schedule/flight). No key is stored
- * in the app. Tracker results are kept strictly distinct from the deterministic
- * offline examples used when the proxy is unavailable — those are always
- * labelled simulated. Only the route/flight number and date ever leave the
- * machine. */
+ * in the app. There are no offline example flights: when the relay is
+ * unreachable the lookup fails honestly and nothing is listed. Only the
+ * route/flight number and date ever leave the machine. */
 (function () {
   const S = (window.Schedule = {});
 
@@ -108,7 +107,7 @@
     try {
       const response = await fetch(path, { cache: "no-store", signal: controller.signal });
       if (response.status === 404) {
-        const error = new Error("Start python server.py for dated schedules, or add the flight manually.");
+        const error = new Error("Dated schedules need python server.py running alongside the app.");
         error.unavailable = true;
         throw error;
       }
@@ -131,11 +130,17 @@
 
   // Keep only flights departing on the requested date at the ORIGIN airport's
   // local calendar day (the server filters zones it knows; this is the net).
+  // dayKeyInZone compares "YYYY-MM-DD" directly — an earlier version misused
+  // the "* next day" marker from dayDelta, which dropped every flight.
   function filterLocalDate(list, from, date) {
     const apO = DBA.airport(from);
     const tz = apO && apO.tz;
-    if (!tz) return list;
-    return list.filter((f) => Geo.dayDelta(f.depEpoch, tz, date + "T12:00:00", tz) === 0);
+    if (!tz || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) return list;
+    return list.filter((f) => {
+      if (!Number.isFinite(f.depEpoch)) return true;
+      try { return Geo.dayKeyInZone(new Date(f.depEpoch), tz) === date; }
+      catch (e) { return true; }
+    });
   }
 
   function ok(payload, list) {
@@ -170,67 +175,5 @@
         return ok(j, list);
       })
       .catch(fail);
-  };
-
-  /* ---------- deterministic offline examples (always labelled simulated) ---------- */
-  function blockMinutes(km, equip) {
-    let bm = 35 + km / (km > 1800 ? 12.8 : 10.2);
-    if (/^A3[23]|^B73/.test(equip || "")) bm += 4;
-    return Math.max(50, Math.min(1260, Math.round(bm / 5) * 5));
-  }
-  function exampleOption(airline, num, from, to, date, depHour, depMinute) {
-    const apO = DBA.airport(from), apD = DBA.airport(to);
-    const dist = apO && apD ? Geo.haversineKm(apO.lat, apO.lon, apD.lat, apD.lon) : 900;
-    const equip = DBA.equipFor(airline, num, from, to);
-    const block = blockMinutes(dist, equip);
-    const dep = new Date(`${date}T00:00:00`);
-    dep.setHours(depHour, depMinute, 0, 0);
-    const arr = new Date(dep.getTime() + block * 60000);
-    return {
-      id: `${airline}${num}`, airline, num, from, to, date,
-      dep, arr, depEpoch: dep.getTime(), arrEpoch: arr.getTime(), blockMin: block,
-      equip, callsign: "", scheduleSource: "simulated",
-      scheduleLabel: `Simulated example · ${equip} · ${Math.round(dist)} km · deterministic offline`,
-      scheduleUrl: "", scheduleStatus: "Simulated", simulated: true,
-    };
-  }
-
-  S.simulatedRoute = function (from, to, date) {
-    if (!from || !to || from === to || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) return [];
-    const rng = U.rngFor(`schedule:${from}${to}:${date}`);
-    const airlines = [];
-    for (const code in DBA.airlines) {
-      if (airlines.length >= 3) break;
-      if ((DBA.routesByAirline[code] || []).some((r) => r.src === from && r.dst === to)) airlines.push(code);
-    }
-    if (!airlines.length) airlines.push(Object.keys(DBA.airlines)[Math.floor(rng() * Object.keys(DBA.airlines).length)]);
-    const count = 2 + Math.floor(rng() * 2);
-    const list = [];
-    for (let i = 0; i < count; i++) {
-      const airline = airlines[i % airlines.length];
-      const num = String(100 + Math.floor(rng() * 8800));
-      list.push(exampleOption(airline, num, from, to, date,
-        5 + Math.floor(i * (14 / count) + rng() * 3), [5, 20, 35, 50][Math.floor(rng() * 4)]));
-    }
-    return list;
-  };
-
-  S.simulatedFlight = function (ident, date) {
-    const parsed = S.parseIdent(ident);
-    if (!parsed || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) return [];
-    const rng = U.rngFor(`schedule:${parsed.airline}${parsed.num}:${date}`);
-    const routes = DBA.routesByAirline[parsed.airline] || [];
-    let from = null, to = null;
-    if (routes.length) { const r = routes[Math.floor(rng() * routes.length)]; from = r.src; to = r.dst; }
-    else {
-      const codes = Object.keys(DBA.airports || {});
-      if (!codes.length) return [];
-      from = codes[Math.floor(rng() * codes.length)];
-      to = codes[Math.floor(rng() * codes.length)];
-      if (from === to) to = codes[(codes.indexOf(from) + 1) % codes.length];
-    }
-    const opt = exampleOption(parsed.airline, parsed.num, from, to, date, 7 + Math.floor(rng() * 12), [0, 15, 35, 50][Math.floor(rng() * 4)]);
-    if (parsed.callsign) opt.callsign = parsed.callsign;
-    return [opt];
   };
 })();
