@@ -1,4 +1,4 @@
-/* Airy — journal: passport stats, import/export (CSV/ICS/text), sharing snapshots.
+/* Flightkick — journal: passport stats, import/export (CSV/ICS/text), sharing snapshots.
  * DOM-free except functions that explicitly touch canvas/download. */
 (function () {
   const J = (window.Journal = {});
@@ -89,11 +89,11 @@
   /* ---------- iCalendar ---------- */
   const icsDate = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, "");
   J.tripsToICS = function (trips) {
-    const out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Airy//Flight Tracker//EN", "CALSCALE:GREGORIAN"];
+    const out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Flightkick//Flight Tracker//EN", "CALSCALE:GREGORIAN"];
     for (const f of trips) {
       let p; try { p = Engine.plan(f); } catch (e) { continue; }
       const dep = (p.depEst || p.depSched), arr = ((p.delayMin && p.arrEst) ? p.arrEst : p.arrSched);
-      out.push("BEGIN:VEVENT", `UID:airy-${f.id}@local`, `DTSTAMP:${icsDate(new Date())}`, `DTSTART:${icsDate(dep)}`, `DTEND:${icsDate(arr)}`,
+      out.push("BEGIN:VEVENT", `UID:flightkick-${f.id}@local`, `DTSTAMP:${icsDate(new Date())}`, `DTSTART:${icsDate(dep)}`, `DTEND:${icsDate(arr)}`,
         `SUMMARY:${Engine.flightTitle(f)} ${f.from}-${f.to} (${DBA.airlineName(f.airline)})`,
         `LOCATION:Airport ${f.from}, ${p.apO ? p.apO.city : ""}`.replace(/,$/, ""),
         `DESCRIPTION:${(p.cancelled ? "CANCELLED\\n" : "") + (p.gate ? "Dep gate " + p.gate + "\\n" : "") + "Aircraft " + p.equip}`.replace(/\n/g, "\\n"),
@@ -105,7 +105,7 @@
 
   /* ---------- structured itinerary text ---------- */
   J.itineraryText = function (trips) {
-    const lines = ["AIRY — TRIP ITINERARY", `Generated ${new Date().toDateString()}`, "=".repeat(38), ""];
+    const lines = ["FLIGHTKICK — TRIP ITINERARY", `Generated ${new Date().toDateString()}`, "=".repeat(38), ""];
     const sorted = trips.slice().sort((a, b) => Engine.plan(a).depSched - Engine.plan(b).depSched);
     for (const f of sorted) {
       const p = Engine.plan(f);
@@ -127,7 +127,7 @@
       `${f.from} (${p.apO ? p.apO.city : ""}) → ${f.to} (${p.apD ? p.apD.city : ""})`,
       `Dep ${t(p.depEst || p.depSched, p.tzO)} · Arr ${t((p.delayMin && p.arrEst) ? p.arrEst : p.arrSched, p.tzD)}${p.delayMin ? " (+" + p.delayMin + "m)" : ""}`,
       `Status: ${st.chip.label} · ${Math.round(p.distKm).toLocaleString()} km`,
-      "— tracked with Airy (private snapshot: no booking details)",
+      "— tracked with Flightkick (private snapshot: no booking details)",
     ].join("\n");
   };
 
@@ -145,7 +145,7 @@
     x.beginPath(); x.moveTo(80, H - 260); x.quadraticCurveTo(W / 2, H + 120, W - 80, H - 420); x.stroke(); x.setLineDash([]);
     const white = "#ffffff";
     x.fillStyle = "rgba(255,255,255,.9)"; x.font = "700 34px -apple-system, Segoe UI, sans-serif";
-    x.fillText("✈  AIRY FLIGHT PASSPORT", 80, 120);
+    x.fillText("✈  FLIGHTKICK FLIGHT PASSPORT", 80, 120);
     x.fillStyle = white; x.font = "800 64px -apple-system, Segoe UI, sans-serif";
     x.fillText(ownerName || "Flight Journal", 80, 210);
 
@@ -181,7 +181,7 @@
 
     x.fillStyle = "rgba(255,255,255,.5)"; x.font = "500 26px -apple-system, Segoe UI, sans-serif";
     const range = stats.firstDate ? `${new Date(stats.firstDate).toLocaleDateString()} → ${new Date(stats.lastDate).toLocaleDateString()}` : "";
-    x.fillText(range + "   ·   fully local · airy", 80, H - 60);
+    x.fillText(range + "   ·   by Melior Industries", 80, H - 60);
 
     function wrap(ctx, text, tx, ty, maxW, lh) {
       const words = String(text).split(" "); let line = "", yy = ty;
@@ -197,6 +197,6 @@
   J.exportPassportPNG = function (stats, name) {
     const c = J.drawPassportCard(stats, name);
     const a = document.createElement("a");
-    c.toBlob((b) => { a.href = URL.createObjectURL(b); a.download = "airy-passport.png"; document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 300); }, "image/png");
+    c.toBlob((b) => { a.href = URL.createObjectURL(b); a.download = "flightkick-passport.png"; document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 300); }, "image/png");
   };
 })();

@@ -1,4 +1,4 @@
-/* Airy — app shell, router & views */
+/* Flightkick — app shell, router & views */
 (function () {
   const App = (window.App = {});
   let currentRoute = "/today";
@@ -143,7 +143,10 @@
   let activeWatch = null;
   function startWatch(f) {
     if (activeWatch) { activeWatch(); activeWatch = null; }
-    if (window.Live && Store.settings.livePositions) activeWatch = Live.watch(f);
+    if (window.Live) {
+      if (Store.settings.livePositions) activeWatch = Live.watch(f);
+      Live.refreshOps(f); // one throttled pull of fresh delays/estimated times/gates
+    }
   }
 
   /* ================= TODAY ================= */
@@ -153,7 +156,7 @@
     const n = now();
     const trips = Store.trips().map((f) => ({ f, st: Engine.stateAt(f, n), p: Engine.plan(f) }));
 
-    if (!trips.length) { v.appendChild(emptyState("✈️", "No flights yet", "Add your first flight and Airy will track gates, boarding, delays and landings — entirely on this device.")); return; }
+    if (!trips.length) { v.appendChild(emptyState("✈️", "No flights yet", "Add your first flight and Flightkick will track gates, boarding, delays and landings — entirely on this device.")); return; }
 
     // Priority: every real flight actually flying right now, including a
     // red-eye that departed yesterday. The schedule decides "in the air";
@@ -211,7 +214,7 @@
     const card = U.h("div", { class: "hero-card" });
     startWatch(f);
     const live = Live.enrich(f, null); // REAL adsb.lol fix only — never an invented position
-    const map = MapView.build({ fromAp: p.apO, apD: null, toAp: p.apD, progress: st.progress, live, height: 178 });
+    const map = expandableMap(MapView.build({ fromAp: p.apO, apD: null, toAp: p.apD, progress: st.progress, live, height: 178 }), f);
     card.appendChild(map);
 
     let statusLine = "", countLabel = "";
@@ -270,14 +273,14 @@
       U.h("span", {}, [U.h("b", { text: timeIn(p.arrSched, p.tzD) }), U.h("small", { text: "Arrives · " + (p.apD ? p.apD.city : f.to) })]),
     ]));
     if (fix) {
-      card.appendChild(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live: fix, height: 168 }));
+      card.appendChild(expandableMap(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live: fix, height: 168 }), f));
       card.appendChild(MapView.statsStrip({ altFt: fix.altFt, spdKt: fix.spdKt, etaMs: liveEta(fix, p) }));
       const line = U.h("div", { class: "muted small", style: { margin: "6px 2px 0" } });
       if (!p.cancelled && Number.isFinite(liveEta(fix, p)) && liveEta(fix, p) > 0) line.appendChild(U.h("b", { text: `ETA ${timeIn(new Date(Date.now() + liveEta(fix, p)), p.tzD)} ${f.to} at current ground speed · ` }));
       line.appendChild(document.createTextNode(`${Math.round(fix.altFt).toLocaleString()} ft · ${Math.round(fix.spdKt).toLocaleString()} kt · heading ${Math.round(fix.hdg)}°`));
       card.appendChild(line);
     } else {
-      card.appendChild(U.h("div", { class: "conn-card", style: { margin: "8px 0 0" }, text: "📡 Flying its scheduled plan — no real position available. Much of the world never broadcasts ADS-B, so Airy lists the schedule and never draws a fake plane." }));
+      card.appendChild(U.h("div", { class: "conn-card", style: { margin: "8px 0 0" }, text: "📡 Flying its scheduled plan — no real position available. Much of the world never broadcasts ADS-B, so Flightkick lists the schedule and never draws a fake plane." }));
       const btn = U.h("button", { class: "btn small", style: { marginTop: "8px" }, text: "Try live fix again", type: "button" });
       btn.addEventListener("click", () => {
         btn.disabled = true; btn.textContent = "Checking…";
@@ -301,6 +304,70 @@
     if (!(span > 0)) return NaN;
     const remaining = p.distKm * Math.max(0, Math.min(1, 1 - dA / span));
     return (remaining / (fix.spdKt * 1.852)) * 36e5;
+  }
+
+  /* ---------- fullscreen map — tap any map to step inside it ---------- */
+  function openFullMap(f) {
+    const old = document.getElementById("map-full-root");
+    if (old) old.remove();
+    let stopped = false, iv = null;
+    const ov = U.h("div", { id: "map-full-root", class: "map-full" });
+    const info = U.h("div", { class: "grow" });
+    const close = U.h("button", { class: "mf-close", type: "button", "aria-label": "Close map", text: "✕" });
+    const body = U.h("div", { class: "mf-body" });
+    const foot = U.h("div", { class: "mf-foot muted small" });
+    ov.appendChild(U.h("div", { class: "mf-head" }, [info, close]));
+    ov.appendChild(body);
+    ov.appendChild(foot);
+
+    function draw() {
+      if (stopped) return;
+      let p = null, st = null, fix = null;
+      try { p = Engine.plan(f); st = Engine.stateAt(f, now()); fix = Live.fix(f); } catch (e) { p = null; }
+      info.innerHTML = "";
+      info.appendChild(U.h("div", { class: "mf-title", text: Engine.flightTitle(f) }));
+      info.appendChild(U.h("div", { class: "mf-sub", text: `${f.from} → ${f.to}${fix ? " · live via adsb.lol" : " · scheduled route"}` }));
+      body.innerHTML = "";
+      if (!p || !p.apO || !p.apD) { foot.textContent = "Unknown airports — no route to draw."; return; }
+      const rect = body.getBoundingClientRect();
+      const asp = rect.width > 0 && rect.height > 0 ? U.clamp(rect.width / rect.height, 0.45, 2.4) : 0.85;
+      body.appendChild(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live: fix, fill: true, aspect: asp }));
+      foot.innerHTML = "";
+      if (fix) {
+        foot.appendChild(MapView.statsStrip({ altFt: fix.altFt, spdKt: fix.spdKt, etaMs: liveEta(fix, p) }));
+        const eta = liveEta(fix, p);
+        if (Number.isFinite(eta) && eta > 0) foot.appendChild(U.h("div", { class: "center", style: { marginTop: "8px" }, text: `ETA ${timeIn(new Date(Date.now() + eta), p.tzD)} ${f.to} at current ground speed` }));
+      } else {
+        foot.textContent = "No real position right now — showing the scheduled route only.";
+      }
+    }
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      if (iv) clearInterval(iv);
+      document.removeEventListener("keydown", onKey);
+      ov.remove();
+    }
+    function onKey(e) { if (e.key === "Escape") stop(); }
+    close.addEventListener("click", () => { U.vibrate(); stop(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(ov); // attach first so draw() can measure the box
+    draw();
+    if (window.Live) Live.refresh(f).catch(() => {});
+    iv = setInterval(() => {
+      if (document.hidden) return;
+      if (window.Live) Live.refresh(f).catch(() => {});
+      draw();
+    }, 20e3);
+  }
+
+  // Small ⤢ affordance + tap handler so a card map opens fullscreen without
+  // triggering the card's own "open detail" click.
+  function expandableMap(mapEl, f) {
+    mapEl.classList.add("map-tappable");
+    mapEl.appendChild(U.h("div", { class: "map-expand", html: "⤢" }));
+    mapEl.addEventListener("click", (e) => { e.stopPropagation(); U.vibrate(8); openFullMap(f); });
+    return mapEl;
   }
 
   function emptyState(emoji, title, p) {
@@ -380,7 +447,7 @@
     const hero = U.h("div", { class: "card" });
     startWatch(f);
     const live = Live.enrich(f, null); // REAL adsb.lol fix only — never an invented position
-    if (!p.cancelled) hero.appendChild(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live, height: 205 }));
+    if (!p.cancelled) hero.appendChild(expandableMap(MapView.build({ fromAp: p.apO, toAp: p.apD, progress: st.progress, live, height: 205 }), f));
 
     const routeRow = U.h("div", { class: "dh-route" }, [
       U.h("span", { class: "dh-code", text: f.from }),
@@ -405,7 +472,7 @@
       const prog = live.progress != null ? live.progress : st.progress;
       hero.appendChild(U.h("div", { class: "progress-track" }, [U.h("div", { class: "progress-fill", style: { width: Math.round((prog || 0) * 100) + "%" } })]));
       if (live.real && !["enroute", "landed-taxi"].includes(st.phase)) {
-        hero.appendChild(U.h("div", { class: "conn-card", style: { margin: "2px 12px 6px" }, text: `📡 The aircraft flying this flight is airborne right now at ${live.altFt.toLocaleString()} ft — Airy's on-device schedule may differ from reality.` }));
+        hero.appendChild(U.h("div", { class: "conn-card", style: { margin: "2px 12px 6px" }, text: `📡 The aircraft flying this flight is airborne right now at ${live.altFt.toLocaleString()} ft — Flightkick's schedule may differ from reality.` }));
       }
       if (live.real) {
         const ageS = Math.max(1, Math.round((live.ageMs || 0) / 1000));
@@ -423,10 +490,11 @@
     }
     v.appendChild(hero);
 
+    const realOps = trackerSchedule && !!(f.realGateO || f.realGateD || Number.isFinite(+f.depEpochEst) || Number.isFinite(+f.depDelayMin));
     const scheduleNote = U.h("div", { class: "schedule-source " + (trackerSchedule ? "real" : "simulated") }, [
-      U.h("div", { class: "schedule-source-title", text: trackerSchedule ? "Real schedule · simulated operations" : "Simulated schedule & operations" }),
+      U.h("div", { class: "schedule-source-title", text: trackerSchedule ? (realOps ? "Real schedule, gates & delays" : "Real schedule · simulated operations") : "Simulated schedule & operations" }),
       U.h("div", { class: "schedule-source-sub", text: trackerSchedule
-        ? `${f.scheduleLabel || "FlightAware scheduled flight"}${f.scheduleRelay ? " · via " + f.scheduleRelay : ""} · departure/arrival times are tracker data; gates, registration and other operations are generated on-device.`
+        ? (f.scheduleLabel || "FlightAware scheduled flight")
         : (f.scheduleLabel || "Offline example — not a dated tracker result") }),
     ]);
     if (trackerSchedule && f.scheduleUrl) scheduleNote.appendChild(U.h("a", { href: f.scheduleUrl, target: "_blank", rel: "noopener noreferrer", text: "View tracker schedule ↗", style: { color: "var(--accent)", fontSize: "12px", marginTop: "5px", display: "inline-block" } }));
@@ -479,11 +547,8 @@
       }
     }
 
-    // timeline
-    v.appendChild(U.h("div", { class: "section-title", text: p.cancelled ? "Flight cancelled" : trackerSchedule ? "Timeline — tracker schedule + simulated operations" : "Timeline — estimated times (no dated tracker schedule)" }));
-    v.appendChild(U.h("div", { class: "muted small", style: { margin: "-4px 6px 8px" }, text: trackerSchedule
-      ? "Departure/arrival schedule times come from FlightAware. Gates, desks, registration, taxi/phase details and other operational fields are generated on-device. 📡 live positions and 🛰 routes are real when available."
-      : "Schedule, gates, desks & delays are generated on-device. Only 📡 live positions and 🛰 routes are real data." }));
+    // timeline — tracker times & real delays adjust every row; generated rows say (est.)
+    v.appendChild(U.h("div", { class: "section-title", text: "Timeline" }));
     const tl = U.h("div", { class: "card timeline" });
     const evs = Engine.eventsFor(f, now());
     let activeIdx = -1;
@@ -681,7 +746,7 @@
     lCard.appendChild(U.h("div", { class: "row" }, [U.h("div", { class: "grow label", text: "Real aircraft positions" }), switchControl(s.livePositions, (on) => { Store.setSetting("livePositions", on); if (on) Live.resetProbe(); renderSettingsLiveStatus(liveStatusEl); })]));
     lCard.appendChild(U.h("div", { class: "row" }, [U.h("div", { class: "grow label", text: "Provider status" }), liveStatusEl]));
     v.appendChild(lCard);
-    v.appendChild(U.h("div", { class: "muted small", style: { margin: "-8px 6px 4px" }, text: "Overlays the real position, altitude & speed of the plane flying your flight (adsb.lol — free, no key). Needs `python server.py` for the proxy; gates & delays stay on-device. Only callsigns of flights you view are fetched." }));
+    v.appendChild(U.h("div", { class: "muted small", style: { margin: "-8px 6px 4px" }, text: "Overlays the real position, altitude & speed of the plane flying your flight (adsb.lol — free, no key). Needs `python server.py` for the proxy. Only callsigns of flights you view are fetched." }));
     renderSettingsLiveStatus(liveStatusEl);
 
     // time machine
@@ -716,9 +781,10 @@
 
     // about
     const aCard = U.h("div", { class: "list" });
-    aCard.appendChild(infoRow("Version", "Airy 1.0 · offline build"));
+    aCard.appendChild(infoRow("Version", "Flightkick 1.1 · offline build"));
+    aCard.appendChild(infoRow("By", "Melior Industries"));
     aCard.appendChild(infoRow("Data", `${Object.keys(DBA.airports).toLocaleString()} airports · ${Object.keys(DBA.routesByAirline).length} airlines`));
-    aCard.appendChild(infoRow("How it works", Store.settings.livePositions ? "Simulated ops + optional live positions (adsb.lol)" : "Fully offline — status simulated on-device, no API keys"));
+    aCard.appendChild(infoRow("How it works", Store.settings.livePositions ? "FlightAware schedules & delays + live positions (adsb.lol) · simulated ops fill the gaps" : "Fully offline — status simulated on-device, no API keys"));
     v.appendChild(aCard);
 
     if (isStandalone()) {
@@ -933,7 +999,7 @@
               routeUrl: result.routeUrl,
             } : {
               status: "empty",
-              message: `FlightAware has no operating flights for ${state.from} → ${state.to} on ${state.date}. Try another date — Airy only ever shows real scheduled flights.`,
+              message: `FlightAware has no operating flights for ${state.from} → ${state.to} on ${state.date}. Try another date — Flightkick only ever shows real scheduled flights.`,
             });
           });
         } else {
@@ -952,7 +1018,7 @@
               routeUrl: result.routeUrl,
             } : {
               status: "empty",
-              message: `No ${state.ident} operation was found for ${state.date}. Try another date — Airy only ever shows real scheduled flights.`,
+              message: `No ${state.ident} operation was found for ${state.date}. Try another date — Flightkick only ever shows real scheduled flights.`,
             });
           });
         }
@@ -1128,17 +1194,17 @@
         r.addEventListener("click", () => { fn(); toast(`${label} downloaded`); });
         return r;
       };
-      list.appendChild(mkRow("🧾", "JSON file", "Full backup — re-importable, includes notes", () => U.download(`airy-trips-${stamp}.json`, Store.exportJSON())));
-      list.appendChild(mkRow("📊", "CSV spreadsheet", "airline, num, from, to, date + live status columns", () => U.download(`airy-trips-${stamp}.csv`, Journal.tripsToCSV(Store.trips()))));
-      list.appendChild(mkRow("📅", "Calendar (.ics)", "One event per flight with times in UTC", () => U.download(`airy-trips-${stamp}.ics`, Journal.tripsToICS(Store.trips()))));
-      list.appendChild(mkRow("📝", "Itinerary text", "Human-readable summary for email or chat", () => U.download(`airy-itinerary-${stamp}.txt`, Journal.itineraryText(Store.trips()))));
+      list.appendChild(mkRow("🧾", "JSON file", "Full backup — re-importable, includes notes", () => U.download(`flightkick-trips-${stamp}.json`, Store.exportJSON())));
+      list.appendChild(mkRow("📊", "CSV spreadsheet", "airline, num, from, to, date + live status columns", () => U.download(`flightkick-trips-${stamp}.csv`, Journal.tripsToCSV(Store.trips()))));
+      list.appendChild(mkRow("📅", "Calendar (.ics)", "One event per flight with times in UTC", () => U.download(`flightkick-trips-${stamp}.ics`, Journal.tripsToICS(Store.trips()))));
+      list.appendChild(mkRow("📝", "Itinerary text", "Human-readable summary for email or chat", () => U.download(`flightkick-itinerary-${stamp}.txt`, Journal.itineraryText(Store.trips()))));
       body.appendChild(list);
     });
   }
 
   function openImportSheet() {
     openSheet("Import Trips", (body) => {
-      body.appendChild(U.h("div", { class: "muted small", style: { margin: "-2px 4px 10px" }, text: "Airy JSON export or CSV with headers: airline, num, from, to, date [, depTime, seat, bookingRef]. Duplicates are detected and skipped." }));
+      body.appendChild(U.h("div", { class: "muted small", style: { margin: "-2px 4px 10px" }, text: "Flightkick JSON export or CSV with headers: airline, num, from, to, date [, depTime, seat, bookingRef]. Duplicates are detected and skipped." }));
       let rows = null;
 
       const preview = U.h("div");
@@ -1149,7 +1215,7 @@
         let list;
         if (/\.json$/i.test(name) || /^\s*[{[]/.test(text)) {
           const d = JSON.parse(text);
-          if (!d || !Array.isArray(d.trips)) throw new Error("Not an Airy JSON export");
+          if (!d || !Array.isArray(d.trips)) throw new Error("Not a Flightkick JSON export");
           list = d.trips.map((t) => {
             const row = {
               airline: String(t.airline || "").toUpperCase().slice(0, 2),
@@ -1159,7 +1225,7 @@
               bookingRef: (t.bookingRef || "").toUpperCase(), notes: t.notes || "",
               cancelled: t.cancelled === true,
             };
-            // A full Airy JSON backup must retain dated tracker schedules. CSV
+            // A full Flightkick JSON backup must retain dated tracker schedules. CSV
             // imports still use the older, explicitly simulated representation.
             Object.assign(row, Store.cleanScheduleMetadata(t));
             return row;
@@ -1317,10 +1383,11 @@
       list.appendChild(srcRow("🗓️", "Dated operating schedules", '<a href="https://www.flightaware.com" target="_blank" rel="noopener">FlightAware</a> via Wondel (unofficial MCP relay)', "Personal/testing/research/demo use only under the relay terms · not an official keyless API · when the relay is unreachable nothing is listed — never invented flights", true));
       list.appendChild(srcRow("🗺️", "Airport & airline reference (6,072 airports, 983 carriers)", '<a href="https://openflights.org" target="_blank" rel="noopener">OpenFlights</a> open dataset', "ODC-By 1.0 — free to use with attribution", true));
       list.appendChild(srcRow("🌍", "World map geometry (offline SVG)", '<a href="https://github.com/johan/world.geo.json" target="_blank" rel="noopener">Natural Earth via world.geo.json</a>', "Public domain", true));
-      list.appendChild(srcRow("🛂", "Gates, terminals, check-in desks, carousels, delays, boarding times", "Generated on-device by Airy's deterministic ops simulator", "No free gate/delay feed exists without a paid API key — these are clearly-labeled simulations, not real airport data", false));
-      list.appendChild(srcRow("🚫", "Example, demo or fictional flights", "Removed by design", "Airy only ever lists flights you added from a real dated schedule — no samples, no invented positions, no fake aircraft in the sky", true));
+      list.appendChild(srcRow("🛂", "Gates, terminals, check-in desks, carousels, boarding times", "Real gates when the tracker publishes them; the rest generated on-device", "Delays and estimated times come from the tracker; gates and desks it does not broadcast are clearly-labeled (est.) placeholders, not real airport data", false));
+      list.appendChild(srcRow("🚫", "Example, demo or fictional flights", "Removed by design", "Flightkick only ever lists flights you added from a real dated schedule — no samples, no invented positions, no fake aircraft in the sky", true));
       body.appendChild(list);
-      body.appendChild(U.h("div", { class: "muted small", style: { margin: "6px 4px" }, text: "Privacy: with Live data off (Settings), Airy makes zero network calls. With it on, only the callsigns of flights you are currently viewing are fetched — never your identity or trip list." }));
+      body.appendChild(U.h("div", { class: "muted small", style: { margin: "6px 4px" }, text: "Privacy: with Live data off (Settings), Flightkick makes zero network calls. With it on, only the callsigns of flights you are currently viewing are fetched — never your identity or trip list." }));
+      body.appendChild(U.h("div", { class: "muted small", style: { margin: "2px 4px 6px" }, text: "Flightkick — built by Melior Industries." }));
     });
   }
 
@@ -1431,10 +1498,16 @@
 
     // background live sweep: any of today's flights actually airborne lights up
     setInterval(() => { if (!document.hidden && window.Live) Live.pollToday(); }, 25e3);
+    // operations sweep: today's tracker flights pick up real delays/gates over time
+    setInterval(() => { if (!document.hidden && window.Live && window.Schedule) Live.opsSweep().catch(() => {}); }, 60e3);
+    if (window.Live) Live.onOpsChanged = () => {
+      const r = parseRoute();
+      if (r === "/today" || r === "/trips" || r.startsWith("/trip/")) render();
+    };
     setTimeout(() => { try { Live.watchToday(); } catch (e) {} }, 1800);
     setTimeout(resolvePlaceholderSchedules, 2500);
 
-    // First run starts empty — Airy never seeds fictional flights. Older
+    // First run starts empty — Flightkick never seeds fictional flights. Older
     // versions left "demo" samples behind; purge them once, silently.
     Store.setSetting("onboarded", true);
     try {

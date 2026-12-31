@@ -1,4 +1,4 @@
-/* Airy — utilities (DOM-free where possible) */
+/* Flightkick — utilities (DOM-free where possible) */
 (function () {
   const U = (window.U = {});
 

@@ -1,4 +1,4 @@
-/* Airy — local notification engine (event detection + Web Notifications API) */
+/* Flightkick — local notification engine (event detection + Web Notifications API) */
 (function () {
   const N = (window.Notify = {});
   const MIN = 60e3;

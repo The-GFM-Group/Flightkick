@@ -1,4 +1,4 @@
-/* ============ Airy — iOS-first flight tracker ============ */
+/* ============ Flightkick — iOS-first flight tracker by Melior Industries ============ */
 * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
 :root {
@@ -9,12 +9,12 @@
   --text-2: #66758c;
   --text-3: #99a6b8;
   --hairline: rgba(40, 65, 105, .11);
-  --accent: #3167e3;
-  --accent-2: #58a6ff;
+  --accent: #ea580c;
+  --accent-2: #ff922b;
   --ontime: #168b63;
-  --delayed: #d97706;
+  --delayed: #b45309;
   --canceled: #dc4b5d;
-  --boarding: #3167e3;
+  --boarding: #ea580c;
   --enroute: #7057d9;
   --arrived: #8793a6;
   --hero-1: #102a56;
@@ -34,12 +34,12 @@ html[data-theme="dark"] {
   --text-2: #a5b4c9;
   --text-3: #75869d;
   --hairline: rgba(180,205,235,.13);
-  --accent: #69a7ff;
-  --accent-2: #75d5ff;
+  --accent: #ff9f43;
+  --accent-2: #ffc078;
   --ontime: #42d7a0;
-  --delayed: #ffc266;
+  --delayed: #ffd43b;
   --canceled: #ff6b78;
-  --boarding: #69a7ff;
+  --boarding: #ff9f43;
   --enroute: #b4a0ff;
   --arrived: #8b9aad;
   --hero-1: #10233f;
@@ -95,7 +95,7 @@ input, textarea { user-select: text; -webkit-user-select: text; font-family: inh
 .tab.active { color: var(--accent); }
 .tab svg, .tab .ti { width: 26px; height: 26px; display: block; }
 .tab-add { flex: 0.9; }
-.tab-add svg { width: 30px; height: 30px; color: #fff; background: var(--accent); border-radius: 50%; padding: 4px; box-shadow: 0 4px 14px -2px rgba(10,110,255,.55); }
+.tab-add svg { width: 30px; height: 30px; color: #fff; background: var(--accent); border-radius: 50%; padding: 4px; box-shadow: 0 4px 14px -2px rgba(234,88,12,.55); }
 .badge { position: absolute; top: 6px; right: calc(50% - 20px); min-width: 17px; height: 17px; border-radius: 9px; background: #ff3b30; color: #fff; font-size: 10.5px; font-weight: 700; font-style: normal; display: flex; align-items: center; justify-content: center; padding: 0 4px; }
 
 /* tab icons (inline svg masks) */
@@ -123,7 +123,7 @@ input, textarea { user-select: text; -webkit-user-select: text; font-family: inh
 /* ---------- buttons ---------- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 0; cursor: pointer; font-size: 16.5px; font-weight: 620; padding: 13px 18px; border-radius: 13px; background: var(--card-2); color: var(--text); transition: transform .08s ease, opacity .15s; }
 .btn:active { transform: scale(.97); opacity: .85; }
-.btn.primary { background: var(--accent); color: #fff; box-shadow: 0 6px 18px -6px rgba(10,110,255,.6); }
+.btn.primary { background: var(--accent); color: #fff; box-shadow: 0 6px 18px -6px rgba(234,88,12,.6); }
 .btn.danger { color: #ff3b30; }
 .btn.block { width: 100%; }
 .btn.small { padding: 8px 13px; font-size: 14px; border-radius: 10px; }
@@ -230,9 +230,9 @@ input, textarea { user-select: text; -webkit-user-select: text; font-family: inh
 .seat { width: 30px; height: 27px; border-radius: 8px 8px 5px 5px; background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1.4px solid color-mix(in srgb, var(--accent) 38%, transparent); cursor: pointer; position: relative; }
 .seat.premium { height: 31px; border-radius: 10px 10px 5px 5px; background: color-mix(in srgb, var(--delayed) 18%, transparent); border-color: color-mix(in srgb, var(--delayed) 45%, transparent); }
 .seat.blocked { background: var(--card-2); border-color: var(--hairline); cursor: default; }
-.seat.sel { background: var(--accent); border-color: var(--accent); box-shadow: 0 3px 10px -2px rgba(10,110,255,.6); }
+.seat.sel { background: var(--accent); border-color: var(--accent); box-shadow: 0 3px 10px -2px rgba(234,88,12,.6); }
 .seat.premium.sel { background: color-mix(in srgb, var(--delayed) 82%, #000); border-color: transparent; }
-.seat.exit::after { content: ""; position: absolute; left: -4.5px; top: 9px; width: 2.6px; height: 10px; border-radius: 2px; background: var(--ontime); }
+.seat.exit::after { content: ""; position: absolute; right: -4.5px; top: 9px; width: 2.6px; height: 10px; border-radius: 2px; background: var(--ontime); }
 .legend { display: flex; gap: 14px; padding: 8px 16px 14px; font-size: 11.5px; color: var(--text-2); align-items: center; flex-wrap: wrap; }
 .lg { width: 13px; height: 13px; border-radius: 4px; display: inline-block; vertical-align: -2px; margin-right: 5px; }
 
@@ -514,3 +514,30 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible, select
   .dh-times { padding-left: 24px; padding-right: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ============ Fullscreen map — tap any map to step inside it ============ */
+.map-tappable { cursor: pointer; }
+.map-expand {
+  position: absolute; top: 8px; right: 8px; z-index: 3; pointer-events: none;
+  width: 26px; height: 26px; border-radius: 9px;
+  background: rgba(8, 14, 30, .52); color: #fff; font-size: 13px;
+  display: flex; align-items: center; justify-content: center;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.map-full {
+  position: fixed; inset: 0; z-index: 110; background: var(--bg);
+  display: flex; flex-direction: column; animation: mf-in .22s ease;
+}
+@keyframes mf-in { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: none; } }
+.mf-head { display: flex; align-items: center; gap: 10px; padding: calc(12px + env(safe-area-inset-top)) 14px 10px; }
+.mf-title { font-weight: 750; font-size: 17px; }
+.mf-sub { color: var(--text-2); font-size: 12.5px; margin-top: 1px; }
+.mf-close {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0;
+  background: var(--card-2); color: var(--text); font-size: 15px;
+  display: flex; align-items: center; justify-content: center;
+}
+.mf-body { flex: 1; min-height: 0; display: flex; padding: 0 12px; }
+.mf-body .map-wrap { flex: 1; min-width: 0; box-shadow: var(--shadow); }
+.mf-foot { padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); }
+.mf-foot .stats { padding: 10px 0 2px; }

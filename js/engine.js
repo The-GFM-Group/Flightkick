@@ -1,7 +1,8 @@
-/* Airy — flight operations engine (DOM-free).
- * Fully local & deterministic: every "live" value is derived from a seeded RNG keyed by
- * airline + flight number + date, so status is stable across reloads and devices while
- * evolving realistically with the clock. No network, no API keys. */
+/* Flightkick — flight operations engine (DOM-free).
+ * Deterministic on-device ops for anything the network doesn't tell us: values
+ * are derived from a seeded RNG keyed by airline + flight number + date, so
+ * status is stable across reloads and devices. Real tracker schedules
+ * (schedules from FlightAware) override every field they provide. */
 (function () {
   const E = (window.Engine = {});
   const MIN = 60e3;
@@ -75,9 +76,10 @@
     if (trackerSchedule) block = Math.max(1, Math.round((arrSched.getTime() - depSched.getTime()) / MIN));
     else arrSched = new Date(depSched.getTime() + block * MIN);
 
-    // Do not invent delays or cancellations for a tracker schedule. Gates,
-    // boarding, registration and other operational details remain simulated.
-    let delayMin = 0, cancelled = false;
+    // Irregular operations: a tracker schedule carries REAL estimated/actual
+    // times and published delays (FlightAware) — those drive the plan. Only
+    // non-tracker flights get the clearly-labeled deterministic simulation.
+    let delayMin = 0, arrDelayMin = 0, cancelled = false;
     if (flight.cancelled || /cancel/i.test(flight.scheduleStatus || "")) cancelled = true;
     else if (!trackerSchedule) {
       const dr = U.rngFor(key + ":irregular");
@@ -87,6 +89,13 @@
         const q = dr();
         delayMin = q < 0.6 ? 10 + Math.round(dr() * 5) * 1 : q < 0.92 ? 35 + Math.round(dr() * 11) * 5 : 95 + Math.round(dr() * 17) * 5;
       }
+    }
+    arrDelayMin = delayMin;
+    if (trackerSchedule && !cancelled) {
+      if (Number.isFinite(+flight.depDelayMin)) delayMin = Math.round(+flight.depDelayMin);
+      if (Number.isFinite(+flight.arrDelayMin)) arrDelayMin = Math.round(+flight.arrDelayMin);
+      if (Number.isFinite(+flight.depEpochEst)) delayMin = Math.round((+flight.depEpochEst - depSched.getTime()) / MIN);
+      if (Number.isFinite(+flight.arrEpochEst)) arrDelayMin = Math.round((+flight.arrEpochEst - arrSched.getTime()) / MIN);
     }
 
     const gateOpenSched = new Date(depSched.getTime() - (widebody ? 85 : 72) * MIN);
@@ -100,30 +109,40 @@
     const wheelsUpSched = new Date(depSched.getTime() + taxiOut * MIN);
     const touchdownSched = new Date(wheelsUpSched.getTime() + (block - taxiOut - taxiIn) * MIN);
     const gateArrSched = new Date(touchdownSched.getTime() + taxiIn * MIN);
-    const wheelsUpEst = cancelled ? null : new Date(wheelsUpSched.getTime() + delayMin * MIN);
-    const touchdownEst = cancelled ? null : new Date(touchdownSched.getTime() + delayMin * MIN);
-    const gateArrEst = cancelled ? null : new Date(gateArrSched.getTime() + delayMin * MIN);
+    let wheelsUpEst = null, touchdownEst = null, gateArrEst = null;
+    if (!cancelled) {
+      wheelsUpEst = new Date(wheelsUpSched.getTime() + delayMin * MIN);
+      const realArr = trackerSchedule && Number.isFinite(+flight.arrEpochEst) ? +flight.arrEpochEst : null;
+      gateArrEst = new Date(realArr != null
+        ? Math.max(realArr, wheelsUpEst.getTime() + 10 * MIN)
+        : gateArrSched.getTime() + arrDelayMin * MIN);
+      touchdownEst = new Date(Math.max(gateArrEst.getTime() - taxiIn * MIN, wheelsUpEst.getTime() + 5 * MIN));
+    }
 
-    // airport details
+    // airport details — real gates/terminals/registration from the tracker win;
+    // anything it doesn't broadcast is a deterministic on-device placeholder.
     const termLetters = "ABCDE";
-    const terminal = termLetters[Math.floor(r() * 5)];
+    const terminal = flight.realTermO || termLetters[Math.floor(r() * 5)];
     const gateNum = 1 + Math.floor(r() * 38);
-    const gate = `${terminal}${gateNum}${r() < 0.25 ? ["", "", "1", "2"][Math.floor(r() * 4)] : ""}`;
-    const arrTerminal = termLetters[Math.floor(r() * 5)];
-    const arrGate = `${arrTerminal}${1 + Math.floor(r() * 38)}`;
+    const gate = flight.realGateO || `${terminal}${gateNum}${r() < 0.25 ? ["", "", "1", "2"][Math.floor(r() * 4)] : ""}`;
+    const arrTerminal = flight.realTermD || termLetters[Math.floor(r() * 5)];
+    const arrGate = flight.realGateD || `${arrTerminal}${1 + Math.floor(r() * 38)}`;
     const checkinDesk = `${"JKLMNP"[Math.floor(r() * 5)]}${1 + Math.floor(r() * 24)}`;
     const carousel = 1 + Math.floor(r() * 22);
 
     // aircraft & registration
     const regPrefixes = ["N", "G-", "D-", "F-", "EC-", "I-", "OO-", "C-G", "VH-", "9V-"];
-    const reg = regPrefixes[Math.floor(r() * regPrefixes.length)] +
+    const reg = flight.realReg || regPrefixes[Math.floor(r() * regPrefixes.length)] +
       (100 + Math.floor(r() * 800)) + ["AB", "CD", "EF", "GH", "JK", "LM", "NP", "QR", "ST", "UV"][Math.floor(r() * 10)];
 
     return {
-      flight, apO, apD, tzO, tzD, distKm, equip, widebody, block, delayMin, cancelled,
+      flight, apO, apD, tzO, tzD, distKm, equip, widebody, block, delayMin, arrDelayMin, cancelled,
+      diverted: trackerSchedule && flight.diverted === true,
+      opsActual: trackerSchedule && flight.opsActual === true,
+      gateReal: !!flight.realGateO, arrGateReal: !!flight.realGateD, regReal: !!flight.realReg,
       simulated: !trackerSchedule,
       depSched, arrSched, gateOpenSched, boardingSched, wheelsUpSched, touchdownSched, gateArrSched,
-      depEst, arrEst: cancelled ? null : new Date(arrSched.getTime() + delayMin * MIN),
+      depEst, arrEst: cancelled ? null : new Date(gateArrEst.getTime()),
       gateOpenEst, boardingEst, wheelsUpEst, touchdownEst, gateArrEst,
       terminal, gate, checkinDesk, arrTerminal, arrGate, carousel, reg,
     };
@@ -132,7 +151,11 @@
   const cache = new Map();
   E.plan = function (flight) {
     const key = opsSeed(flight) + ":" + (flight.equip || "") + (flight.depTime || "") + (flight.scheduleSource || "") +
-      (flight.simulated ? "sim" : "") + (flight.depEpoch || "") + (flight.arrEpoch || "") + (flight.cancelled ? "x" : "");
+      (flight.simulated ? "sim" : "") + (flight.depEpoch || "") + (flight.arrEpoch || "") + (flight.cancelled ? "x" : "") +
+      (flight.depEpochEst || "") + (flight.arrEpochEst || "") +
+      (flight.depDelayMin != null ? "d" + flight.depDelayMin : "") + (flight.arrDelayMin != null ? "a" + flight.arrDelayMin : "") +
+      (flight.realGateO || "") + (flight.realGateD || "") + (flight.realTermO || "") + (flight.realTermD || "") +
+      (flight.realReg || "") + (flight.diverted ? "v" : "") + (flight.opsActual ? "!" : "");
     let p = cache.get(key);
     if (!p) { p = buildOps(flight); cache.set(key, p); }
     return p;
@@ -149,8 +172,10 @@
       st.chip = { label: "Cancelled", cls: "canceled" };
       return st;
     }
-    const onTimeish = p.delayMin === 0;
-    const delayChip = () => ({ label: `Delayed${p.delayMin ? " +" + p.delayMin + "m" : ""}`, cls: "delayed" });
+    const onTimeish = p.delayMin === 0 && p.arrDelayMin === 0;
+    const delayChip = () => p.delayMin > 0 ? { label: `Delayed +${p.delayMin}m`, cls: "delayed" }
+      : p.delayMin < 0 ? { label: `${-p.delayMin}m early`, cls: "on-time" }
+      : { label: `Delayed${p.arrDelayMin ? " +" + p.arrDelayMin + "m" : ""}`, cls: "delayed" };
 
     if (t < p.gateOpenEst.getTime()) {
       st.phase = t >= p.depSched.getTime() - 24 * 3600e3 ? "checkin" : "scheduled";
@@ -165,7 +190,7 @@
       st.phase = "enroute";
       const pr = (t - p.wheelsUpEst.getTime()) / (p.touchdownEst.getTime() - p.wheelsUpEst.getTime());
       st.progress = U.clamp(pr, 0, 1);
-      st.chip = { label: "En Route", cls: "enroute" };
+      st.chip = p.diverted ? { label: "Diverted", cls: "canceled" } : { label: "En Route", cls: "enroute" };
     } else if (t < p.gateArrEst.getTime()) {
       st.phase = "landed-taxi";
       st.progress = 1;
@@ -173,7 +198,7 @@
     } else {
       st.phase = "arrived";
       st.progress = 1;
-      st.chip = p.delayMin > 0 ? { label: `Arrived +${p.delayMin}m`, cls: "delayed" } : { label: "Arrived", cls: "arrived" };
+      st.chip = p.arrDelayMin > 0 ? { label: `Arrived +${p.arrDelayMin}m`, cls: "delayed" } : { label: "Arrived", cls: "arrived" };
     }
 
     // next event for countdowns
@@ -193,23 +218,15 @@
       return { id, title, sub, sched, est, eff, state, icon };
     };
     const evs = [
-      mk("checkin", "Check-in opens", `Bag drop & boarding pass · desk ${p.checkinDesk}`, new Date(p.depSched.getTime() - 24 * 3600e3), p.cancelled ? null : new Date(p.depEst.getTime() - 24 * 3600e3)),
-      mk("gate", "Gate opens", `Terminal ${p.terminal} · Gate ${p.gate}`, p.gateOpenSched, p.gateOpenEst),
+      mk("checkin", "Check-in opens", `Bag drop & boarding pass · desk ${p.checkinDesk} (est.)`, new Date(p.depSched.getTime() - 24 * 3600e3), p.cancelled ? null : new Date(p.depEst.getTime() - 24 * 3600e3)),
+      mk("gate", "Gate opens", `Terminal ${p.terminal} · Gate ${p.gate}${p.gateReal ? "" : " (est.)"}`, p.gateOpenSched, p.gateOpenEst),
       mk("boarding", "Boarding begins", `${flight.seat ? "Seat " + flight.seat : "Find your seat"} · Group boarding`, p.boardingSched, p.boardingEst),
-      mk("dep", "Departure", `Scheduled ${U.fmtClock(Geo.minutesInZone(p.depSched, p.tzO))} · ${p.equip} · ${p.reg}`, p.depSched, p.depEst),
-      mk("arr", "Arrival", `Gate ${p.arrTerminal}${p.arrGate ? p.arrGate : ""} · Terminal ${p.arrTerminal}`, p.touchdownSched, p.touchdownEst),
-      mk("gatearr", "At the arrival gate", `Terminal ${p.arrTerminal} · Gate ${p.arrGate}`, p.gateArrSched, p.gateArrEst),
-      mk("bags", "Bags on carousel", `Carousel ${p.carousel}`, new Date(p.gateArrSched.getTime() + 18 * MIN), p.cancelled ? null : new Date(p.gateArrEst.getTime() + 18 * MIN)),
+      mk("dep", "Departure", `Scheduled ${U.fmtClock(Geo.minutesInZone(p.depSched, p.tzO))} · ${p.equip} · ${p.reg}${p.regReal ? "" : " (est.)"}`, p.depSched, p.depEst),
+      mk("arr", "Arrival", `Gate ${p.arrGate} · Terminal ${p.arrTerminal}${p.arrGateReal ? "" : " (est.)"}`, p.touchdownSched, p.touchdownEst),
+      mk("gatearr", "At the arrival gate", `Terminal ${p.arrTerminal} · Gate ${p.arrGate}${p.arrGateReal ? "" : " (est.)"}`, p.gateArrSched, p.gateArrEst),
+      mk("bags", "Bags on carousel", `Carousel ${p.carousel} (est.)`, new Date(p.gateArrSched.getTime() + 18 * MIN), p.cancelled ? null : new Date(p.gateArrEst.getTime() + 18 * MIN)),
     ];
     if (p.cancelled) return evs.map((e) => ({ ...e, est: null, eff: e.sched }));
-
-    // mark the active one
-    for (let i = 0; i < evs.length; i++) {
-      const cur = evs[i], nxt = evs[i + 1];
-      if (cur.state === "done" && (!nxt || t < (nxt.eff ? nxt.eff.getTime() : Infinity))) {
-        // active = the one currently in progress window
-      }
-    }
     return evs;
   };
 

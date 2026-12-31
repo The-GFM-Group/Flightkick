@@ -1,4 +1,4 @@
-/* Headless smoke tests for Airy's DOM-free core (run: node tools/test_core.js) */
+/* Headless smoke tests for Flightkick's DOM-free core (run: node tools/test_core.js) */
 const fs = require("fs"), path = require("path");
 const root = path.join(__dirname, "..");
 global.window = global;

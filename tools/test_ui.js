@@ -105,7 +105,7 @@ const file = path.join(__dirname, "..", "index.html");
 
   await step("detail has timeline, seat map, inbound aircraft", async () => {
     const v = d.getElementById("view").textContent;
-    for (const s of ["Timeline — tracker schedule + simulated operations", "generated on-device", "Pick your seat", "Flight details", "Inbound aircraft"]) if (!v.includes(s)) throw new Error("missing: " + s);
+    for (const s of ["Timeline", "Pick your seat", "Flight details", "Inbound aircraft"]) if (!v.includes(s)) throw new Error("missing: " + s);
   });
 
   await step("seat selection persists", async () => {

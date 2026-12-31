@@ -1,4 +1,4 @@
-/* Airy — reference data index & search (DOM-free) */
+/* Flightkick — reference data index & search (DOM-free) */
 (function () {
   const D = (window.DBA = {});
 

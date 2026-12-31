@@ -1,4 +1,4 @@
-/* Airy — optional dated flight schedules.
+/* Flightkick — optional dated flight schedules.
  *
  * The local server proxies FlightAware schedule data through the public Wondel
  * MCP relay (GET api/schedule/route and api/schedule/flight). No key is stored
@@ -82,12 +82,26 @@
       : 150;
     if (!arr) arr = new Date(dep.getTime() + block * 60000);
     const url = String(row.track_url || (source && source.route_url) || "");
+    // Real operations: actual times beat estimates beat nothing. These are the
+    // tracker's own values — Flightkick never invents delays or gate changes.
+    const bestDep = parseLocal(row.actual_out, apO) || parseLocal(row.estimated_out, apO);
+    const bestArr = parseLocal(row.actual_in, apD) || parseLocal(row.estimated_in, apD);
+    const delayNum = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(-120, Math.min(2880, n)) : null; };
+    const code = (v, max) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, max);
     return {
       id: row.ident || `${identity.airline}${identity.num}`,
       airline: identity.airline, num: identity.num,
       from: String(row.origin || "").toUpperCase(), to: String(row.destination || "").toUpperCase(),
       date, depTime: null,
       dep, arr, depEpoch: dep.getTime(), arrEpoch: arr.getTime(), blockMin: block,
+      depEpochEst: bestDep ? bestDep.getTime() : null,
+      arrEpochEst: bestArr ? bestArr.getTime() : null,
+      depDelayMin: delayNum(row.departure_delay), arrDelayMin: delayNum(row.arrival_delay),
+      realGateO: code(row.gate_origin, 6), realGateD: code(row.gate_destination, 6),
+      realTermO: code(row.terminal_origin, 4), realTermD: code(row.terminal_destination, 4),
+      realReg: String(row.registration || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 12),
+      diverted: row.diverted === true,
+      opsActual: !!(row.actual_out || row.actual_in),
       callsign: String(row.ident || "").toUpperCase().replace(/[^A-Z0-9]/g, ""),
       equip: String(row.aircraft_type || "").toUpperCase(),
       scheduleSource: "flightaware",

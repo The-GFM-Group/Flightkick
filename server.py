@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve Airy over HTTP on your machine's LAN address (needed for iPhones).
+"""Serve Flightkick over HTTP on your machine's LAN address (needed for iPhones).
 
     python server.py            # port 8420, all interfaces
     python server.py 9000       # custom port
@@ -23,43 +23,44 @@ port = int(sys.argv[1]) if len(sys.argv) > 1 else 8420
 ADSB_BASE = "https://api.adsb.lol/v2/callsign/"
 ADSBDB_BASE = "https://api.adsbdb.com/v0/callsign/"   # real route (origin→destination) per callsign
 ADS_TTL = 15.0
+ADS_ERR_TTL = 60.0   # upstream 429/outage: back off before trying again
 ROUTE_TTL = 300.0
-_adsb_cache = {}   # callsign -> (ts, status, body)
+_adsb_cache = {}   # callsign -> (ts, status, body, ttl)
 _adsb_lock = threading.Lock()
 _CS_RE = re.compile(r"^[A-Z0-9]{3,10}$")
 
 def adsbdb_route(callsign):
     with _adsb_lock:
         hit = _adsb_cache.get("rt:" + callsign)
-        if hit and time.time() - hit[0] < ROUTE_TTL:
+        if hit and time.time() - hit[0] < hit[3]:
             return hit[1], hit[2]
     try:
-        req = urllib.request.Request(ADSBDB_BASE + callsign.lower(), headers={"User-Agent": "Airy-local-flight-tracker (personal use)"})
+        req = urllib.request.Request(ADSBDB_BASE + callsign.lower(), headers={"User-Agent": "Flightkick-local-flight-tracker (personal use)"})
         with urllib.request.urlopen(req, timeout=8) as r:
-            body, status = r.read(), 200
+            body, status, ttl = r.read(), 200, ROUTE_TTL
     except Exception as e:
-        body, status = json.dumps({"error": str(e)[:120]}).encode(), 502
+        body, status, ttl = json.dumps({"error": str(e)[:120]}).encode(), 502, ADS_ERR_TTL
     with _adsb_lock:
-        _adsb_cache["rt:" + callsign] = (time.time(), status, body)
+        _adsb_cache["rt:" + callsign] = (time.time(), status, body, ttl)
     return status, body
 
 def adsb_lookup(callsign):
     with _adsb_lock:
         hit = _adsb_cache.get(callsign)
-        if hit and time.time() - hit[0] < ADS_TTL:
+        if hit and time.time() - hit[0] < hit[3]:
             return hit[1], hit[2]
     try:
-        req = urllib.request.Request(ADSB_BASE + callsign, headers={"User-Agent": "Airy-local-flight-tracker (personal use)"})
+        req = urllib.request.Request(ADSB_BASE + callsign, headers={"User-Agent": "Flightkick-local-flight-tracker (personal use)"})
         with urllib.request.urlopen(req, timeout=8) as r:
-            body, status = r.read(), 200
+            body, status, ttl = r.read(), 200, ADS_TTL
     except Exception as e:  # upstream down / rate limited → serve stale if any
         with _adsb_lock:
             hit = _adsb_cache.get(callsign)
         if hit:
             return hit[1], hit[2]
-        body, status = json.dumps({"error": str(e)[:120], "ac": []}).encode(), 502
+        body, status, ttl = json.dumps({"error": str(e)[:120], "ac": []}).encode(), 502, ADS_ERR_TTL
     with _adsb_lock:
-        _adsb_cache[callsign] = (time.time(), status, body)
+        _adsb_cache[callsign] = (time.time(), status, body, ttl)
     return status, body
 
 # ---- optional dated schedules (FlightAware via the public Wondel MCP relay) ----
@@ -134,7 +135,7 @@ def _schedule_mcp(tool, arguments, cache_key=""):
     req = urllib.request.Request(SCHEDULE_MCP, data=body, headers={
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
-        "User-Agent": "Airy-local-flight-tracker (personal use)",
+        "User-Agent": "Flightkick-local-flight-tracker (personal use)",
     })
     try:
         with urllib.request.urlopen(req, timeout=35) as r:
@@ -208,6 +209,21 @@ def _schedule_row(row):
         "destination": str(destination or "").upper(),
         "scheduled_out": row.get("scheduled_out"),
         "scheduled_in": row.get("scheduled_in"),
+        # Real operations: estimated/actual times, published delays, gates,
+        # terminals and registration — used for delay-adjusted timelines.
+        "estimated_out": row.get("estimated_out"),
+        "estimated_in": row.get("estimated_in"),
+        "actual_out": row.get("actual_out"),
+        "actual_in": row.get("actual_in"),
+        "departure_delay": row.get("departure_delay"),
+        "arrival_delay": row.get("arrival_delay"),
+        "gate_origin": row.get("gate_origin"),
+        "gate_destination": row.get("gate_destination"),
+        "terminal_origin": row.get("terminal_origin"),
+        "terminal_destination": row.get("terminal_destination"),
+        "registration": row.get("registration"),
+        "progress_percent": row.get("progress_percent"),
+        "diverted": row.get("diverted") is True,
         "aircraft_type": row.get("aircraft_type"),
         "status": row.get("status") or "Scheduled",
         "cancelled": row.get("cancelled") is True,
@@ -393,7 +409,7 @@ except OSError:
     httpd_cls, bind_addr = Server, ("0.0.0.0", port)
 
 with httpd_cls(bind_addr, Handler) as httpd:
-    print(f"Airy is live:")
+    print(f"Flightkick is live:")
     print(f"  this device : http://localhost:{port}")
     print(f"  phone / LAN : http://{lan_ip()}:{port}   (same Wi-Fi; open in Safari)")
     try:

@@ -1,7 +1,7 @@
 {
-  "name": "Airy — Flight Tracker",
-  "short_name": "Airy",
-  "description": "A free, fully local flight tracker. Live status, gates, boarding, connections and seat maps — no account, no network.",
+  "name": "Flightkick — Flight Tracker",
+  "short_name": "Flightkick",
+  "description": "A free, offline-first flight tracker by Melior Industries. Real schedules and delays, live status, gates, boarding, connections and seat maps — no account.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

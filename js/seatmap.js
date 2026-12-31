@@ -1,9 +1,9 @@
-/* Airy — seat maps (generated per aircraft family).
+/* Flightkick — seat maps (generated per aircraft family).
  *
  * One CSS grid per cabin with explicit aisle columns. Premium rows span the
  * SAME column tracks as economy, so aisles line up across cabins and premium
  * pods (1-2-1 widebody, 2-2 narrowbody) sit in their real positions. No seat
- * is ever faked as occupied — Airy doesn't have seat-inventory data. */
+ * is ever faked as occupied — Flightkick doesn't have seat-inventory data. */
 (function () {
   const SM = (window.SeatMap = {});
 
@@ -86,12 +86,12 @@
       band(title, meta);
       for (const rowNum of rows) {
         const exit = lay.exitRows.includes(rowNum);
-        place(U.h("div", { class: "seat-num" + (exit ? " exit" : ""), text: String(rowNum) }), 1);
+        place(U.h("div", { class: "seat-num", text: String(rowNum) }), 1);
         for (const L of lay.full) {
           const el = seatLetters.includes(L) ? seatEl(cabin, rowNum, L, exit) : U.h("div", { class: "seat-blank" });
           place(el, lay.colOf[L]);
         }
-        place(U.h("div", { class: "seat-num", text: String(rowNum) }), LAST);
+        place(U.h("div", { class: "seat-num" + (exit ? " exit" : ""), text: String(rowNum) }), LAST);
       }
     }
 

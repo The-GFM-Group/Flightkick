@@ -1,4 +1,4 @@
-/* Airy — geo & timezone math (DOM-free) */
+/* Flightkick — geo & timezone math (DOM-free) */
 (function () {
   const G = (window.Geo = {});
   const R = 6371; // km

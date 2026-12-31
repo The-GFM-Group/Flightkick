@@ -1,4 +1,4 @@
-/* Airy — route & live position maps (SVG, equirectangular 360x180 space) */
+/* Flightkick — route & live position maps (SVG, equirectangular 360x180 space) */
 (function () {
   const MV = (window.MapView = {});
   const NS = "http://www.w3.org/2000/svg";
@@ -39,7 +39,7 @@
   /* build a map card.
    * opts: { fromAp, toAp, progress (0..1|null), live:{lat,lon,hdg}|null, height(px) } */
   MV.build = function (opts) {
-    const wrap = U.h("div", { class: "map-wrap", style: { height: (opts.height || 200) + "px" } });
+    const wrap = U.h("div", { class: "map-wrap", style: opts.fill ? { height: "100%", minHeight: "0" } : { height: (opts.height || 200) + "px" } });
     const svg = el("svg", { preserveAspectRatio: "xMidYMid slice" });
 
     const a = opts.fromAp, b = opts.toAp;
@@ -52,8 +52,12 @@
     if (opts.live) { const x = px(opts.live.lon), y = py(opts.live.lat); minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
     let w = Math.max(34, (maxX - minX) * 1.5), hgt = Math.max(20, (maxY - minY) * 1.7);
     const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    // keep sane aspect for the card
-    if (w / hgt < 1.4) w = Math.max(w, hgt * 1.6); else if (w / hgt > 5) hgt = w / 5;
+    // keep sane aspect for the card — or match the container's aspect in fill
+    // mode, so "slice" scales to fit instead of cropping a portrait viewport.
+    if (opts.aspect) {
+      if (w / hgt < opts.aspect) w = hgt * opts.aspect; else hgt = w / opts.aspect;
+    }
+    else if (w / hgt < 1.4) w = Math.max(w, hgt * 1.6); else if (w / hgt > 5) hgt = w / 5;
     svg.setAttribute("viewBox", `${(cx - w / 2).toFixed(2)} ${(cy - hgt / 2).toFixed(2)} ${w.toFixed(2)} ${hgt.toFixed(2)}`);
 
     const land = el("path", { d: window.WORLD_PATH || "", class: "map-land" });

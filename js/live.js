@@ -1,8 +1,8 @@
-/* Airy — optional LIVE layer: real aircraft positions from adsb.lol (free, no key).
+/* Flightkick — optional LIVE layer: real aircraft positions from adsb.lol (free, no key).
  *
  * Opt-in (Settings → Live data). When enabled and served via `python server.py`
  * (which proxies adsb.lol same-origin with a shared cache — the API blocks
- * cross-origin browser calls), Airy overlays the REAL position, altitude, speed
+ * cross-origin browser calls), Flightkick overlays the REAL position, altitude, speed
  * and heading of the aircraft flying your flight onto the map. Everything else
  * (gates, delays, timelines) stays on-device; if there's no live signal, the
  * deterministic simulation is used exactly as before. Only the callsigns of
@@ -199,6 +199,60 @@
         Live.refresh(f); n++;
       } catch (e) { /* ignore bad rows */ }
     }
+  };
+
+  /* ---------- operations sweep: keep today's tracker flights current ----------
+   * Re-resolves today's FlightAware flights every ~90 s per flight so real
+   * delays, estimated/actual times, gate changes and registration flow into the
+   * timeline without re-adding anything. Silent when the proxy is unreachable. */
+  const lastOpsAt = {};
+  const OPS_GAP_MS = 90e3;
+  const OPS_KEYS = ["depEpochEst", "arrEpochEst", "depDelayMin", "arrDelayMin", "realGateO", "realGateD", "realTermO", "realTermD", "realReg", "diverted", "opsActual"];
+  Live.onOpsChanged = null; // app.js re-renders when data updates
+
+  async function refreshOpsOne(f) {
+    if (!f || f.scheduleSource !== "flightaware" || f.simulated) return false;
+    if (typeof Schedule === "undefined" || !Schedule.flight || typeof fetch !== "function") return false;
+    const nowT = Date.now();
+    if (nowT - (lastOpsAt[f.id] || 0) < OPS_GAP_MS) return false;
+    lastOpsAt[f.id] = nowT;
+    try {
+      const p = Engine.plan(f);
+      const date = Geo.dayKeyInZone(p.depSched, p.tzO);
+      const res = await Schedule.flight(f.callsign || (f.airline + f.num), date);
+      if (!res || !res.ok || !Array.isArray(res.flights)) return false;
+      if (!Store.trips().some((t) => t.id === f.id)) return false; // removed meanwhile
+      const g = res.flights.find((x) => x.from === f.from && x.to === f.to && Math.abs(x.depEpoch - f.depEpoch) <= 15 * 60e3)
+        || res.flights.find((x) => Math.abs(x.depEpoch - f.depEpoch) <= 15 * 60e3);
+      if (!g) return false;
+      const patch = {};
+      for (const k of OPS_KEYS) {
+        const a = f[k] == null ? null : f[k], b = g[k] == null ? null : g[k];
+        if (a !== b) patch[k] = g[k];
+      }
+      if (g.scheduleStatus && g.scheduleStatus !== f.scheduleStatus) patch.scheduleStatus = g.scheduleStatus;
+      if (g.scheduleLabel && g.scheduleLabel !== f.scheduleLabel) patch.scheduleLabel = g.scheduleLabel;
+      if (!Object.keys(patch).length) return false;
+      Store.updateTrip(f.id, patch);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  // One flight, throttled — call when opening a detail page.
+  Live.refreshOps = function (f) { return refreshOpsOne(f).then((changed) => { if (changed && Live.onOpsChanged) Live.onOpsChanged(); }); };
+
+  // Sweep today's tracker-backed flights (called from the app's background loop).
+  Live.opsSweep = async function () {
+    const t = Store.now();
+    const todays = [];
+    for (const f of Store.trips()) {
+      if (f.scheduleSource !== "flightaware" || f.simulated) continue;
+      try { const p = Engine.plan(f); if (Geo.dayKeyInZone(p.depSched, p.tzO) === Geo.dayKeyInZone(t, p.tzO)) todays.push(f); } catch (e) { /* bad row */ }
+    }
+    if (!todays.length) return;
+    let changed = 0;
+    for (const f of todays.slice(0, 8)) { if (await refreshOpsOne(f)) changed++; }
+    if (changed && Live.onOpsChanged) Live.onOpsChanged();
   };
 
   // Overlay a live fix onto an Engine.livePosition result (keeps schedule progress/eta).

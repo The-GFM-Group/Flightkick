@@ -1,7 +1,8 @@
-/* Airy — local persistence (localStorage), itineraries & notifications */
+/* Flightkick — local persistence (localStorage), itineraries & notifications */
 (function () {
   const S = (window.Store = {});
-  const KEY = "airy.v1";
+  const KEY = "flightkick.v1";
+  const LEGACY_KEY = "airy.v1"; // pre-rename storage, migrated on first load
   const MIN = 60e3;
 
   const defaults = () => ({
@@ -23,7 +24,12 @@
   let db = load();
   function load() {
     try {
-      const raw = localStorage.getItem(KEY);
+      let raw = localStorage.getItem(KEY);
+      if (!raw) {
+        // Flightkick was called Airy — carry the existing data over, once.
+        raw = localStorage.getItem(LEGACY_KEY);
+        if (raw) { localStorage.setItem(KEY, raw); localStorage.removeItem(LEGACY_KEY); }
+      }
       if (raw) {
         const d = JSON.parse(raw);
         const base = defaults();
@@ -58,7 +64,9 @@
 
   // updates with local change history (what changed, when)
   const TRACKED_FIELDS = ["airline", "num", "from", "to", "date", "depTime", "blockMin", "seat", "cancelled", "bookingRef", "notes", "travelerIds", "callsign", "scheduleSource", "depEpoch", "arrEpoch", "simulated"];
-  const SCHEDULE_FIELDS = ["callsign", "depEpoch", "arrEpoch", "equip", "scheduleSource", "scheduleLabel", "scheduleUrl", "scheduleRelay", "scheduleFetchedAt", "scheduleStatus", "simulated"];
+  const SCHEDULE_FIELDS = ["callsign", "depEpoch", "arrEpoch", "equip", "scheduleSource", "scheduleLabel", "scheduleUrl", "scheduleRelay", "scheduleFetchedAt", "scheduleStatus", "simulated",
+    // real operations data (estimates, delays, gates, registration) — from the tracker only
+    "depEpochEst", "arrEpochEst", "depDelayMin", "arrDelayMin", "realGateO", "realGateD", "realTermO", "realTermD", "realReg", "diverted", "opsActual"];
 
   // JSON backups are user-provided data. Keep valid tracker metadata, but never
   // let missing/invalid absolute times or an unsafe URL masquerade as a real
@@ -79,11 +87,17 @@
     const dep = number(t.depEpoch), arr = number(t.arrEpoch);
     const validTimes = Number.isFinite(dep) && Number.isFinite(arr) && dep > 0 && arr > dep;
     const tracker = String(t.scheduleSource || "").toLowerCase() === "flightaware" && t.simulated !== true;
+    const epoch = (value, lo, hi) => { const n = number(value); return Number.isFinite(n) && n >= lo && n <= hi ? n : null; };
+    const tag = (value, max) => text(value, max).toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, max);
+    const delay = (value) => { const n = number(value); return Number.isFinite(n) ? Math.max(-120, Math.min(2880, Math.round(n))) : null; };
     const out = {
       callsign, depEpoch: validTimes ? dep : null, arrEpoch: validTimes ? arr : null,
       equip, scheduleSource: "simulated", scheduleLabel: text(t.scheduleLabel, 160),
       scheduleUrl: "", scheduleRelay: "", scheduleFetchedAt: "",
       scheduleStatus: text(t.scheduleStatus, 60) || "Simulated", simulated: true,
+      depEpochEst: null, arrEpochEst: null, depDelayMin: null, arrDelayMin: null,
+      realGateO: "", realGateD: "", realTermO: "", realTermD: "", realReg: "",
+      diverted: false, opsActual: false,
     };
     if (tracker && validTimes) {
       out.scheduleSource = "flightaware";
@@ -93,6 +107,14 @@
       out.scheduleFetchedAt = text(t.scheduleFetchedAt, 60);
       out.scheduleStatus = text(t.scheduleStatus, 60) || "Scheduled";
       out.simulated = false;
+      // tracker-supplied operations data, range-checked so junk stays null
+      out.depEpochEst = epoch(t.depEpochEst, dep - 6 * 36e5, dep + 7 * 864e5);
+      out.arrEpochEst = epoch(t.arrEpochEst, dep, arr + 7 * 864e5);
+      out.depDelayMin = delay(t.depDelayMin); out.arrDelayMin = delay(t.arrDelayMin);
+      out.realGateO = tag(t.realGateO, 6); out.realGateD = tag(t.realGateD, 6);
+      out.realTermO = tag(t.realTermO, 4); out.realTermD = tag(t.realTermD, 4);
+      out.realReg = tag(t.realReg, 12);
+      out.diverted = t.diverted === true; out.opsActual = t.opsActual === true;
     } else if (tracker) {
       // An incomplete tracker record is not safe to restore as a real schedule.
       out.callsign = "";
@@ -114,6 +136,9 @@
         scheduleSource: "simulated", scheduleLabel: "Simulated schedule after edit",
         scheduleUrl: "", scheduleRelay: "", scheduleFetchedAt: "",
         scheduleStatus: "Simulated", simulated: true,
+        depEpochEst: null, arrEpochEst: null, depDelayMin: null, arrDelayMin: null,
+        realGateO: "", realGateD: "", realTermO: "", realTermD: "", realReg: "",
+        diverted: false, opsActual: false,
       });
     }
     if (!Array.isArray(t.history)) t.history = [];
@@ -206,11 +231,11 @@
       SCHEDULE_FIELDS.forEach((k) => { if (t[k] != null) rec[k] = t[k]; });
       return rec;
     });
-    return JSON.stringify({ app: "airy", version: 2, exportedAt: new Date().toISOString(), trips: clean }, null, 2);
+    return JSON.stringify({ app: "flightkick", version: 2, exportedAt: new Date().toISOString(), trips: clean }, null, 2);
   };
   S.importJSON = function (text) {
     const d = JSON.parse(text);
-    if (!d || !Array.isArray(d.trips)) throw new Error("Not an Airy export");
+    if (!d || !Array.isArray(d.trips)) throw new Error("Not a Flightkick export");
     let imported = 0;
     d.trips.forEach((t) => {
       if (!t || typeof t !== "object") return;
@@ -224,20 +249,7 @@
   };
   S.resetAll = function () { db = defaults(); localStorage.removeItem(KEY); save(); };
 
-  /* ---------- demo trips — clearly labeled fictional examples ---------- */
-  S.loadDemo = function () {
-    const now = S.now();
-    const k = (off) => U.localKey(new Date(now.getTime() + off * U.DAY));
-    const mk = (airline, num, from, to, date) => ({ id: U.uid(), airline, num, from, to, date, demo: true, createdAt: Date.now() });
-    const demo = [
-      mk("BA", "207", "LHR", "JFK", k(1)),
-      mk("AA", "100", "JFK", "LAX", k(3)),
-      mk("DL", "478", "LAX", "SEA", k(4)),
-    ];
-    demo.forEach((d) => db.trips.push(d));
-    save();
-    return demo.length;
-  };
+  /* ---------- demo trips — legacy fictional samples (never seeded again) ---------- */
   S.demoTrips = () => db.trips.filter((t) => t.demo);
   S.clearDemoTrips = function () { const n = db.trips.filter((t) => t.demo).length; db.trips = db.trips.filter((t) => !t.demo); save(); return n; };
 
